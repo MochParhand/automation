@@ -1,0 +1,27 @@
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+client_secret*.json
+
+# Internal tool working dirs
+.git-work/
+
+# Rust backend build & runtime artifacts
+backend/target/
+backend/workspaces/
+workspaces/
+
+# Frontend dependencies & build output
+frontend/node_modules/
+frontend/dist/
+frontend/dev-dist/
+frontend/.vite/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log
+*.tsbuildinfo

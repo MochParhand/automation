@@ -1,0 +1,115 @@
+use super::{ApiError, ApiResult, AppState};
+use axum::{extract::State, Json};
+use serde::Serialize;
+use serde_json::Value;
+use sqlx::Row;
+
+#[derive(Serialize)]
+pub(super) struct SettingsResponse {
+    telegram_bot_token: Option<String>,
+    has_telegram_bot_token: bool,
+    telegram_chat_id: Option<String>,
+    notify_webhook_url: Option<String>,
+}
+
+pub(super) async fn get_settings(State(state): State<AppState>) -> ApiResult<SettingsResponse> {
+    let rows = sqlx::query("SELECT key,value FROM settings")
+        .fetch_all(&state.pool)
+        .await?;
+    let mut token = None;
+    let mut chat_id = None;
+    let mut webhook = None;
+    for row in rows {
+        let key: String = row.try_get("key")?;
+        let value: String = row.try_get("value")?;
+        match key.as_str() {
+            "telegram_bot_token" => token = Some(value),
+            "telegram_chat_id" => chat_id = Some(value),
+            "notify_webhook_url" => webhook = Some(value),
+            _ => {}
+        }
+    }
+    let masked = token.as_ref().map(|token: &String| {
+        if token.chars().count() < 8 {
+            "••••".to_owned()
+        } else {
+            format!(
+                "••••{}",
+                token
+                    .chars()
+                    .rev()
+                    .take(4)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect::<String>()
+            )
+        }
+    });
+    Ok(Json(SettingsResponse {
+        telegram_bot_token: masked,
+        has_telegram_bot_token: token.is_some(),
+        telegram_chat_id: chat_id,
+        notify_webhook_url: webhook,
+    }))
+}
+
+pub(super) async fn put_settings(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> ApiResult<SettingsResponse> {
+    let fields = body
+        .as_object()
+        .ok_or_else(|| ApiError::bad("settings must be a JSON object"))?;
+    let mut changes = Vec::new();
+    for (key, value) in fields {
+        if ![
+            "telegram_bot_token",
+            "telegram_chat_id",
+            "notify_webhook_url",
+        ]
+        .contains(&key.as_str())
+        {
+            return Err(ApiError::bad("unknown setting"));
+        }
+        let value = if value.is_null() {
+            None
+        } else {
+            Some(
+                value
+                    .as_str()
+                    .ok_or_else(|| ApiError::bad("settings values must be strings or null"))?
+                    .trim()
+                    .to_owned(),
+            )
+        };
+        if key == "notify_webhook_url" {
+            if let Some(url) = value.as_ref().filter(|v| !v.is_empty()) {
+                let parsed =
+                    reqwest::Url::parse(url).map_err(|_| ApiError::bad("invalid webhook URL"))?;
+                if !["http", "https"].contains(&parsed.scheme()) {
+                    return Err(ApiError::bad("invalid webhook URL scheme"));
+                }
+            }
+        }
+        changes.push((key.as_str(), value));
+    }
+    let mut tx = state.pool.begin().await?;
+    for (key, value) in changes {
+        if key == "telegram_bot_token" && value.as_deref().is_some_and(|v| v.starts_with("••••"))
+        {
+            continue;
+        }
+        if let Some(value) = value.filter(|v| !v.is_empty()) {
+            sqlx::query("INSERT INTO settings (key,value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()")
+                .bind(key).bind(value).execute(&mut *tx).await?;
+        } else {
+            sqlx::query("DELETE FROM settings WHERE key=$1")
+                .bind(key)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    tx.commit().await?;
+    get_settings(State(state)).await
+}

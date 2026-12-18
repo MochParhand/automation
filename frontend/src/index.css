@@ -1,0 +1,506 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+@layer base {
+  :root,
+  html.light {
+    color-scheme: light;
+    --neu-base: #f7fbfa;
+    --neu-surface: #ffffff;
+    --neu-surface-soft: #eaf8f5;
+    --neu-shadow-dark: rgba(16, 72, 64, 0.08);
+    --neu-shadow-light: rgba(255, 255, 255, 0.95);
+    --neu-border: #dcebe7;
+    --neu-border-hover: #acd9ce;
+    --neu-divider: #e2eeeb;
+    --neu-text-primary: #153a35;
+    --neu-text-secondary: #5a7972;
+    --neu-text-muted: #819a94;
+    --neu-accent: #087d6c;
+    --neu-emerald: #168a70;
+    --neu-amber: #b86d18;
+    --neu-rose: #c64c59;
+    --neu-led-off: #c3d9d3;
+    --neu-scroll-thumb: #bfd9d2;
+    --neu-scroll-thumb-hover: #96c7b9;
+  }
+
+  html.dark {
+    color-scheme: dark;
+    --neu-base: #122b2a;
+    --neu-surface: #1b3836;
+    --neu-surface-soft: #244845;
+    --neu-shadow-dark: rgba(0, 12, 12, 0.22);
+    --neu-shadow-light: rgba(255, 255, 255, 0.02);
+    --neu-border: #355753;
+    --neu-border-hover: #4c7972;
+    --neu-divider: #2c4a46;
+    --neu-text-primary: #e9faf3;
+    --neu-text-secondary: #b0cec5;
+    --neu-text-muted: #85aaa0;
+    --neu-accent: #63dcc0;
+    --neu-emerald: #72d9af;
+    --neu-amber: #f6c874;
+    --neu-rose: #ff8e99;
+    --neu-led-off: #5b7770;
+    --neu-scroll-thumb: #43615b;
+    --neu-scroll-thumb-hover: #61877d;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    overflow: hidden;
+    background-color: var(--neu-base);
+    color: var(--neu-text-primary);
+    font-family: var(--font-sans);
+    transition: background-color 200ms ease, color 200ms ease;
+  }
+}
+
+/* Bright, approachable surfaces inspired by Seakun's public landing page. */
+
+.bg-neu {
+  background-color: var(--neu-base);
+}
+
+.text-neu-primary {
+  color: var(--neu-text-primary);
+}
+
+.text-neu-secondary {
+  color: var(--neu-text-secondary);
+}
+
+.text-neu-muted {
+  color: var(--neu-text-muted);
+}
+
+.text-neu-accent {
+  color: var(--neu-accent);
+}
+
+.text-neu-emerald {
+  color: var(--neu-emerald);
+}
+
+.text-neu-amber {
+  color: var(--neu-amber);
+}
+
+.text-neu-rose {
+  color: var(--neu-rose);
+}
+
+.bg-neu-sep {
+  background-color: var(--neu-divider);
+}
+
+/* =========================================================
+   Neumorphism (Dark & Light Soft UI / Tactile Console)
+   ========================================================= */
+
+.neu-raised {
+  background-color: var(--neu-surface);
+  box-shadow: 0 10px 30px var(--neu-shadow-dark);
+  border: 1px solid var(--neu-border);
+}
+
+.neu-raised-sm {
+  background-color: var(--neu-surface);
+  box-shadow: 0 4px 16px var(--neu-shadow-dark);
+  border: 1px solid var(--neu-border);
+}
+
+.neu-inset {
+  background-color: var(--neu-surface-soft);
+  border: 1px solid var(--neu-border);
+}
+
+/* Static read-only indicators: flat/subtly recessed, never look like raised buttons */
+.neu-static {
+  background-color: var(--neu-surface-soft);
+  border: 1px solid var(--neu-border);
+  cursor: default;
+  user-select: none;
+}
+
+/* Tactile Buttons: raised by default, subtle hover lift, press into inset on :active or .neu-pressed */
+.neu-btn {
+  background-color: var(--neu-surface);
+  box-shadow: 0 3px 12px var(--neu-shadow-dark);
+  border: 1px solid var(--neu-border);
+  cursor: pointer;
+  transition: box-shadow 140ms ease, color 140ms ease, border-color 140ms ease, transform 120ms ease, opacity 140ms ease;
+}
+
+.neu-btn:hover:not(:disabled):not(.neu-pressed) {
+  border-color: var(--neu-border-hover);
+  transform: translateY(-2px);
+  box-shadow: 0 7px 20px var(--neu-shadow-dark);
+}
+
+.neu-btn:active:not(:disabled),
+.neu-btn.neu-pressed {
+  transform: translateY(0);
+  box-shadow: 0 0 0 2px var(--neu-border-hover);
+  background-color: var(--neu-surface-soft);
+  border-color: var(--neu-border-hover);
+}
+
+.neu-btn:disabled {
+  box-shadow: none;
+  border-color: var(--neu-divider);
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.neu-btn-sm {
+  background-color: var(--neu-surface);
+  box-shadow: 0 2px 8px var(--neu-shadow-dark);
+  border: 1px solid var(--neu-border);
+  cursor: pointer;
+  transition: box-shadow 140ms ease, color 140ms ease, border-color 140ms ease, transform 120ms ease, opacity 140ms ease;
+}
+
+.neu-btn-sm:hover:not(:disabled):not(.neu-pressed) {
+  border-color: var(--neu-border-hover);
+  transform: translateY(-1px);
+  box-shadow: 0 5px 14px var(--neu-shadow-dark);
+}
+
+.neu-btn-sm:active:not(:disabled),
+.neu-btn-sm.neu-pressed {
+  transform: translateY(0);
+  box-shadow: 0 0 0 2px var(--neu-border-hover);
+  background-color: var(--neu-surface-soft);
+  border-color: var(--neu-border-hover);
+}
+
+.neu-btn-sm:disabled {
+  box-shadow: none;
+  border-color: var(--neu-divider);
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.neu-input {
+  background-color: var(--neu-surface);
+  color: var(--neu-text-primary);
+  box-shadow: none;
+  border: 1px solid var(--neu-border);
+  transition: border-color 150ms ease, box-shadow 150ms ease, opacity 150ms ease;
+}
+
+.neu-input::placeholder {
+  color: var(--neu-text-muted);
+}
+
+.neu-input:focus {
+  outline: none;
+  border-color: var(--neu-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--neu-accent) 13%, transparent);
+}
+
+.neu-input:disabled {
+  box-shadow: none;
+  border-color: var(--neu-divider);
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.neu-divider {
+  border-color: var(--neu-divider);
+}
+
+.app-shell {
+  background:
+    radial-gradient(circle at 82% -12%, color-mix(in srgb, var(--neu-accent) 13%, transparent), transparent 34%),
+    radial-gradient(circle at 18% 112%, color-mix(in srgb, #98dce5 24%, transparent), transparent 36%),
+    var(--neu-base);
+}
+
+.app-content {
+  background: transparent;
+}
+
+.app-sidebar {
+  background: var(--neu-surface);
+  box-shadow: 5px 0 28px var(--neu-shadow-dark);
+  z-index: 20;
+}
+
+.brand-mark {
+  background: linear-gradient(145deg, #0c997d, #087a6b);
+  box-shadow: 0 6px 15px rgba(7, 127, 104, 0.22);
+}
+
+.app-header,
+.app-mobile-nav {
+  background: color-mix(in srgb, var(--neu-surface) 94%, transparent);
+  backdrop-filter: blur(16px);
+}
+
+.app-header {
+  min-height: 72px;
+}
+
+.app-hero {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  overflow: hidden;
+  min-height: 130px;
+  margin: 12px 12px 0;
+  padding: 20px 28px;
+  border: 1px solid #bfebe1;
+  border-radius: 24px;
+  background: linear-gradient(112deg, #e4f8f2 0%, #e6f8f9 52%, #d8f2ee 100%);
+}
+
+.app-hero::before,
+.app-hero::after {
+  content: '';
+  position: absolute;
+  border-radius: 999px;
+  pointer-events: none;
+}
+
+.app-hero::before {
+  width: 280px;
+  height: 280px;
+  right: -70px;
+  top: -190px;
+  background: rgba(49, 187, 156, 0.13);
+}
+
+.app-hero::after {
+  width: 170px;
+  height: 170px;
+  right: 21%;
+  bottom: -135px;
+  background: rgba(76, 175, 205, 0.13);
+}
+
+.app-hero-copy,
+.app-hero-stats {
+  position: relative;
+  z-index: 1;
+}
+
+.app-hero-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 10px;
+  border: 1px solid #a2ddd0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.68);
+  color: #087d6c;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+}
+
+.app-hero h2 {
+  margin-top: 8px;
+  color: #17453e;
+  font-size: clamp(18px, 2vw, 25px);
+  font-weight: 800;
+  letter-spacing: -0.035em;
+  line-height: 1.2;
+}
+
+.app-hero p {
+  margin-top: 5px;
+  color: #4e766d;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.app-hero-stats {
+  display: flex;
+  gap: 9px;
+  flex-shrink: 0;
+}
+
+.app-hero-stats > div {
+  display: flex;
+  min-width: 94px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 11px;
+  border: 1px solid rgba(145, 217, 202, 0.68);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.82);
+  box-shadow: 0 6px 18px rgba(28, 113, 95, 0.07);
+  text-align: center;
+}
+
+.app-hero-stats strong {
+  color: #087d6c;
+  font-size: 23px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.app-hero-stats span {
+  color: #66867e;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.app-main {
+  margin: 12px;
+  border: 1px solid var(--neu-border);
+  border-radius: 24px;
+  background: var(--neu-surface);
+  box-shadow: 0 10px 28px var(--neu-shadow-dark);
+}
+
+.app-main > * {
+  border-radius: inherit;
+  background-color: var(--neu-surface);
+}
+
+.app-main .bg-neu {
+  background-color: var(--neu-surface);
+}
+
+.app-shell button {
+  font-family: var(--font-sans);
+}
+
+.app-shell button[type="submit"] {
+  border-color: #087d6c;
+  background: #0b9279;
+  color: #ffffff;
+  box-shadow: 0 5px 15px rgba(7, 127, 104, 0.2);
+}
+
+.app-shell button[type="submit"]:hover:not(:disabled) {
+  border-color: #086a5d;
+  background: #087d6c;
+  color: #ffffff;
+}
+
+.app-shell button[type="submit"]:disabled {
+  border-color: var(--neu-border);
+  background: var(--neu-surface-soft);
+  color: var(--neu-text-muted);
+  box-shadow: none;
+}
+
+html.dark .app-hero {
+  border-color: #3a6c62;
+  background: linear-gradient(112deg, #244b46 0%, #1d4549 57%, #1c4a43 100%);
+}
+
+html.dark .app-hero-eyebrow,
+html.dark .app-hero-stats > div {
+  border-color: #4c8072;
+  background: rgba(30, 69, 62, 0.8);
+  color: #9aead3;
+}
+
+html.dark .app-hero h2,
+html.dark .app-hero-stats strong {
+  color: #d8f9ed;
+}
+
+html.dark .app-hero p,
+html.dark .app-hero-stats span {
+  color: #b0d3c7;
+}
+
+.app-sidebar .neu-btn-sm.neu-pressed,
+.app-mobile-nav .neu-btn-sm.neu-pressed {
+  color: var(--neu-accent);
+  font-weight: 700;
+}
+
+.app-sidebar .neu-btn-sm:focus-visible,
+.app-header button:focus-visible,
+.app-mobile-nav button:focus-visible,
+.app-main button:focus-visible {
+  outline: 2px solid var(--neu-accent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 767px) {
+  .app-hero {
+    min-height: auto;
+    margin: 8px 8px 0;
+    padding: 13px 15px;
+    border-radius: 18px;
+  }
+
+  .app-hero h2 {
+    margin-top: 5px;
+    font-size: 15px;
+  }
+
+  .app-hero p,
+  .app-hero-stats {
+    display: none;
+  }
+
+  .app-main {
+    margin: 8px;
+    border-radius: 18px;
+  }
+}
+
+/* Hardware LED indicators */
+.led-emerald {
+  background-color: var(--neu-emerald);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--neu-emerald) 18%, transparent);
+}
+
+.led-amber {
+  background-color: var(--neu-amber);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--neu-amber) 18%, transparent);
+}
+
+.led-rose {
+  background-color: var(--neu-rose);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--neu-rose) 18%, transparent);
+}
+
+.led-cyan {
+  background-color: var(--neu-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--neu-accent) 18%, transparent);
+}
+
+.led-off {
+  background-color: var(--neu-led-off);
+}
+
+/* Recessed scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--neu-base);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--neu-scroll-thumb);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--neu-scroll-thumb-hover);
+}
