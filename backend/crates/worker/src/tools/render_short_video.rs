@@ -434,9 +434,7 @@ impl Tool for RenderShortVideo {
         if !has_video {
             if let Ok(px_key) = std::env::var("PIXABAY_API_KEY") {
                 if !px_key.trim().is_empty() {
-                    if let Some(src) = self
-                        .fetch_pixabay_video(&px_key, &query, &video_path)
-                        .await
+                    if let Some(src) = self.fetch_pixabay_video(&px_key, &query, &video_path).await
                     {
                         has_video = true;
                         visual_source = src;

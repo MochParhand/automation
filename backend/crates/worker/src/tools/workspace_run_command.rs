@@ -17,7 +17,7 @@ async fn isolated_command() {
     let result = WorkspaceRunCommand.execute(&input, &ctx).await.unwrap();
     assert_eq!(result["success"], true, "{result}");
     let dir = workspace::task_dir(task_id);
-    assert_eq!(std::fs::read_to_string(dir.join("probe")).unwrap(),"ok");
+    assert_eq!(std::fs::read_to_string(dir.join("probe")).unwrap(), "ok");
     std::fs::remove_file(dir.join("probe")).unwrap();
     std::fs::remove_dir(dir).unwrap();
 }

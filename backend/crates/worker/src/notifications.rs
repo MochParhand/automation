@@ -1,4 +1,4 @@
-use shared::models::Task;
+use shared::models::{truncate_utf8_chars, Task};
 use sqlx::{PgPool, Row};
 use std::{collections::HashMap, time::Duration};
 
@@ -42,23 +42,33 @@ async fn deliver(
             return Ok(());
         }
     };
-    if let (Some(token), Some(chat_id)) = (
+    if let (Some(raw_token), Some(chat_id)) = (
         settings.get("telegram_bot_token"),
         settings.get("telegram_chat_id"),
     ) {
-        let url = format!("https://api.telegram.org/bot{token}/sendMessage");
-        match client
-            .post(url)
-            .json(&serde_json::json!({"chat_id":chat_id,"text":text}))
-            .send()
-            .await
-        {
-            Ok(response) if response.status().is_success() => {}
-            Ok(response) => {
-                tracing::warn!(task_id=%task.id, status=%response.status(), "Telegram notification rejected")
-            }
+        let token = match shared::secrets::decrypt(raw_token) {
+            Ok(plain) if !plain.trim().is_empty() => plain,
+            Ok(_) => String::new(),
             Err(error) => {
-                tracing::warn!(task_id=%task.id, timeout=error.is_timeout(), "Telegram notification request failed")
+                tracing::warn!(task_id=%task.id, %error, "failed to decrypt telegram_bot_token");
+                String::new()
+            }
+        };
+        if !token.is_empty() {
+            let url = format!("https://api.telegram.org/bot{token}/sendMessage");
+            match client
+                .post(url)
+                .json(&serde_json::json!({"chat_id":chat_id,"text":text}))
+                .send()
+                .await
+            {
+                Ok(response) if response.status().is_success() => {}
+                Ok(response) => {
+                    tracing::warn!(task_id=%task.id, status=%response.status(), "Telegram notification rejected")
+                }
+                Err(error) => {
+                    tracing::warn!(task_id=%task.id, timeout=error.is_timeout(), "Telegram notification request failed")
+                }
             }
         }
     }
@@ -85,5 +95,5 @@ async fn deliver(
 }
 
 fn short(text: &str) -> String {
-    text.chars().take(180).collect()
+    truncate_utf8_chars(text, 180)
 }
