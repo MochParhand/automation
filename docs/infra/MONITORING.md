@@ -11,7 +11,7 @@ Setiap layanan memiliki `HEALTHCHECK` terpasang:
 | Service | Mekanisme Health Check | Indikator Sehat |
 | --- | --- | --- |
 | `postgres` | `pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"` | Exit code `0` (`accepting connections`) |
-| `core-api` | `GET http://127.0.0.1:3001/api/v1/health` | HTTP `200` dengan `{"status":"ok","db":"connected"}` |
+| `core-api` | `GET http://127.0.0.1:3001/api/v1/auth/setup` *(container probe)* & `GET /api/v1/health` *(dengan Bearer session)* | HTTP `200` (`{"needs_setup":...}`) pada probe container; `{"status":"ok","db":"connected"}` pada probe terautentikasi (`401` tanpa sesi) |
 | `worker` | `/usr/local/bin/worker-healthcheck.sh` | PID 1 = `worker`, `/app/backend/workspaces` writable, TCP DB reachable |
 | `frontend` | `GET http://127.0.0.1:8080/healthz` | HTTP `200` (`ok`) |
 
