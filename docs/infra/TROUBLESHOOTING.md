@@ -38,17 +38,21 @@ docker inspect --format '{{json .State.Health}}' "$(docker compose ps -q core-ap
    ```
 3. Jika volume `postgres_data` dibuat dengan `POSTGRES_USER`/`POSTGRES_PASSWORD` lama, pastikan nilai env di `.env` cocok dengan kredensial saat volume pertama kali diinisialisasi. **Jangan menghapus `postgres_data`** untuk sekadar mengganti password — gunakan `ALTER USER` melalui `psql`.
 
-### B. `core-api` Unhealthy atau Gagal Koneksi Database
+### B. `core-api` Unhealthy, Gagal Koneksi Database, atau Konfigurasi Tidak Lengkap
 
-**Gejala:** `core-api` exit atau healthcheck `GET /api/v1/health` gagal.
+**Gejala:** `core-api` exit saat startup atau healthcheck `GET /api/v1/auth/setup` gagal.
 
 **Diagnosis:**
 ```bash
 docker compose logs --tail=100 core-api
-docker compose exec -T core-api curl -v http://127.0.0.1:3001/api/v1/health
+docker compose exec -T core-api curl -v http://127.0.0.1:3001/api/v1/auth/setup
 ```
 
+> **Catatan:** Endpoint `GET /api/v1/health` dilindungi autentikasi Bearer dan **wajar mengembalikan `401 Unauthorized`** untuk klien anonim.
+
 **Penyebab Umum:**
+- `API_TOKEN` kosong, `< 32` karakter, atau masih memakai prefix `replace-with-` saat tabel `app_users` masih kosong → `core-api` sengaja fail-fast saat `auth::validate_setup`.
+- `SECRET_ENCRYPTION_KEY` bukan tepat 64 karakter heksadesimal (atau tidak cocok dengan kunci yang mengenkripsi baris `enc:v1:` di DB) → `core-api` sengaja fail-fast saat `secrets::encrypt_existing_keys`.
 - Migrasi SQLx gagal karena skema tidak cocok → cek pesan error `sqlx::migrate!` di log `core-api`.
 - Kredensial `DATABASE_URL` tidak sesuai dengan PostgreSQL → verifikasi `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` (jangan cetak password ke log publik).
 - `postgres` belum siap → pastikan menggunakan `docker compose up -d --wait` agar `condition: service_healthy` menunggu DB siap.
@@ -117,7 +121,7 @@ docker compose exec -T worker fc-list | head -n 5
 **Diagnosis:**
 ```bash
 docker compose logs --tail=50 frontend core-api
-docker compose exec -T frontend wget -qO- http://core-api:3001/api/v1/health
+docker compose exec -T frontend wget -qO- http://core-api:3001/api/v1/auth/setup
 ```
 Pastikan `core-api` berstatus `healthy` dan tergabung di jaringan `frontend_net` (dev) atau `app_net` (prod).
 
