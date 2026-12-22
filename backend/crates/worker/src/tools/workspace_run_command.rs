@@ -7,6 +7,21 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 pub struct WorkspaceRunCommand;
 
+#[tokio::test]
+#[ignore = "requires the acc-command:local Docker image"]
+async fn isolated_command() {
+    let task_id = uuid::Uuid::new_v4();
+    let ctx = ToolContext { task_id };
+    let input = json!({"task_id":task_id,"command":"python","args":["-c",
+        "import os; assert os.getuid()==65534 and not os.getenv('API_TOKEN') and os.listdir('/sys/class/net')==['lo']; assert os.statvfs('/').f_flag & os.ST_RDONLY; open('probe','w').write('ok')"]});
+    let result = WorkspaceRunCommand.execute(&input, &ctx).await.unwrap();
+    assert_eq!(result["success"], true, "{result}");
+    let dir = workspace::task_dir(task_id);
+    assert_eq!(std::fs::read_to_string(dir.join("probe")).unwrap(),"ok");
+    std::fs::remove_file(dir.join("probe")).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
 pub struct CommandOutput {
     pub exit_code: Option<i32>,
     pub stdout: String,
@@ -25,6 +40,9 @@ impl Tool for WorkspaceRunCommand {
     }
 
     async fn execute(&self, input: &Value, context: &ToolContext) -> anyhow::Result<Value> {
+        if std::env::var("ENABLE_WORKSPACE_COMMANDS").as_deref() != Ok("true") {
+            anyhow::bail!("workspace commands are disabled; set ENABLE_WORKSPACE_COMMANDS=true to allow Docker sandbox execution");
+        }
         context.verify(input)?;
         let command = input
             .get("command")
@@ -54,7 +72,54 @@ impl Tool for WorkspaceRunCommand {
         }
         let directory = workspace::task_dir(context.task_id);
         tokio::fs::create_dir_all(&directory).await?;
-        let output = run_process(command, &args, &directory, Duration::from_secs(60)).await?;
+        let root = workspace::root().canonicalize()?;
+        let dir = directory.canonicalize()?;
+        anyhow::ensure!(
+            dir.parent() == Some(root.as_path()) && dir.file_name() == directory.file_name(),
+            "invalid task directory"
+        );
+        let mut source = dir
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("invalid path"))?
+            .to_owned();
+        let mut options = Vec::<String>::new();
+        let executable = if cfg!(windows) {
+            source = source.trim_start_matches(r"\\?\").replace('\\', "/");
+            anyhow::ensure!(
+                source.as_bytes().get(1) == Some(&b':'),
+                "expected local drive"
+            );
+            source = format!("/mnt/{}{}", source[..1].to_lowercase(), &source[2..]);
+            options.extend(["-d", "Ubuntu", "--exec", "docker"].map(String::from));
+            "wsl.exe"
+        } else {
+            "docker"
+        };
+        anyhow::ensure!(!source.contains([',', '"']), "unsupported mount path");
+        options.extend(
+            [
+                "run",
+                "--rm",
+                "--pull=never",
+                "--network=none",
+                "--read-only",
+                "--cap-drop=ALL",
+                "--security-opt=no-new-privileges",
+                "--memory=512m",
+                "--cpus=1",
+                "--pids-limit=64",
+                "--user=65534:65534",
+                "--tmpfs=/tmp:rw,nosuid,nodev,size=64m",
+                "--mount",
+            ]
+            .map(String::from),
+        );
+        options.push(format!(
+            "type=bind,src={source},dst=/work,bind-recursive=disabled"
+        ));
+        options.extend(["acc-command:local".to_string(), command.to_string()]);
+        options.extend(args);
+        let output = run_process(executable, &options, &root, Duration::from_secs(65)).await?;
         Ok(
             json!({"command":command,"exit_code":output.exit_code,"success":output.exit_code==Some(0),
             "stdout":output.stdout,"stderr":output.stderr,
@@ -69,10 +134,23 @@ pub async fn run_process(
     directory: &Path,
     limit: Duration,
 ) -> anyhow::Result<CommandOutput> {
-    let executable = if cfg!(windows) {
-        match command { "npm" => "npm.cmd", "npx" => "npx.cmd", _ => command }
-    } else { command };
-    let mut process = tokio::process::Command::new(executable);
+    let mut process = tokio::process::Command::new(command);
+    process.env_clear();
+    for k in [
+        "PATH",
+        "SystemRoot",
+        "WINDIR",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "TEMP",
+        "TMP",
+        "HOME",
+        "XDG_RUNTIME_DIR",
+    ] {
+        if let Some(value) = std::env::var_os(k) {
+            process.env(k, value);
+        }
+    }
     process
         .args(args)
         .current_dir(directory)
@@ -80,18 +158,6 @@ pub async fn run_process(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    for secret in [
-        "DATABASE_URL",
-        "PGPASSWORD",
-        "GEMINI_API_KEY",
-        "OPENAI_API_KEY",
-        "ANTHROPIC_API_KEY",
-        "YOUTUBE_ACCESS_TOKEN",
-        "YOUTUBE_REFRESH_TOKEN",
-        "YOUTUBE_CLIENT_SECRET",
-    ] {
-        process.env_remove(secret);
-    }
     let mut child = process.spawn()?;
     let stdout = child
         .stdout

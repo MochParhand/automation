@@ -2,7 +2,9 @@
 
 Enable tools by adding their names to an agent's `allowed_tools` JSON array. The worker accepts one JSON tool call or an `actions` array and runs at most eight calls per task. It supplies and checks the current `task_id` for workspace tools. Generated files are stored in `backend/workspaces/<task_id>/` and are available through `/api/v1/tasks/<task_id>/artifacts`.
 
-`workspace_run_command` accepts `command` (`npm`, `npx`, `node`, `python`, `cargo`, or `ffmpeg`) and an `args` string array. It runs with the task directory as its current directory, has a 60 second timeout, and captures up to 32 KB each of stdout and stderr. The command process is not an operating system security sandbox; enable this tool only for agents whose instructions and users you trust.
+`workspace_run_command` is off by default. Build the local image from the repository root with `docker build -t acc-command:local - < backend/Command.Dockerfile` on Linux, or `Get-Content -Raw backend/Command.Dockerfile | wsl -d Ubuntu -- docker build -t acc-command:local -` in PowerShell. Run the worker directly with ENABLE_WORKSPACE_COMMANDS=true and Docker available (Ubuntu WSL with /mnt drives on Windows). The Compose worker has no Docker socket and cannot launch commands. No host execution fallback.
+
+Each invocation runs npm, npx, node, python, cargo or ffmpeg in a disposable container with only the task directory mounted at /work, no network, read-only root, unprivileged UID 65534, 512 MiB memory, one CPU, 64 processes and a 55 second timeout. UID 65534 must be able to write to the task directory. Dedicated media and upload tools remain separate.
 
 `render_short_video` requires `ffmpeg` on `PATH`. It accepts `script`, `orientation` (`vertical` or `landscape`), `duration_seconds` (3–60), and optional `image_url` and `audio_url`. It writes `output.mp4`. Remote media downloads are capped at 25 MB each.
 

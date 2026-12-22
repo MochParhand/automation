@@ -126,7 +126,7 @@ export function LandingPage({ onOpenApp }: LandingPageProps) {
         <section className="landing-hero" id="beranda">
           <div className="landing-container landing-hero-grid">
             <div className="landing-hero-copy">
-              <span className="landing-eyebrow"><Sparkles size={15} /> Ruang kerja AI dalam satu tempat</span>
+              <span className="landing-eyebrow">GROUP CHAT EDITION · RUST + REACT</span>
               <h1>Kerja bareng <span>agen AI</span> jadi lebih mudah.</h1>
               <p>Kelola tim AI, jalankan tugas, dan tinjau setiap hasil dari satu pusat kendali yang nyaman dipakai di desktop maupun ponsel.</p>
               <div className="landing-hero-actions">
@@ -146,7 +146,6 @@ export function LandingPage({ onOpenApp }: LandingPageProps) {
               </div>
               <div className="landing-floating-card landing-floating-top"><span className="landing-floating-icon mint"><Layers3 size={18} /></span><span><strong>3 model AI</strong><small>Siap dihubungkan</small></span></div>
               <div className="landing-floating-card landing-floating-bottom"><span className="landing-floating-icon peach"><BellRing size={18} /></span><span><strong>Tugas selesai</strong><small>Notifikasi terkirim</small></span></div>
-              <span className="landing-spark landing-spark-one">✦</span><span className="landing-spark landing-spark-two">✦</span>
             </div>
           </div>
           <div className="landing-hero-wave" />
@@ -193,7 +192,7 @@ export function LandingPage({ onOpenApp }: LandingPageProps) {
 
         <section className="landing-section landing-faq" id="faq"><div className="landing-container landing-faq-grid"><div className="landing-faq-copy"><span className="landing-kicker">TANYA JAWAB</span><h2>Masih ada yang<br /><span>ingin ditanyakan?</span></h2><p>Beberapa hal yang sering ditanyakan sebelum mulai memakai AI Command Center.</p></div><div className="landing-faq-list">{questions.map(({ question, answer }, index) => <div className="landing-faq-item" key={question}><button type="button" onClick={() => setOpenQuestion((current) => current === index ? null : index)} aria-expanded={openQuestion === index}><span>{question}</span><ChevronDown size={19} className={openQuestion === index ? 'is-open' : ''} /></button>{openQuestion === index && <p>{answer}</p>}</div>)}</div></div></section>
 
-        <section className="landing-final"><div className="landing-container landing-final-inner"><span className="landing-eyebrow"><Sparkles size={15} /> Mulai dari satu tempat</span><h2>Siap mengatur tim AI<br />dengan lebih mudah?</h2><p>Buka dashboard dan mulai susun ruang kerja Anda.</p><button className="landing-button landing-button-white" onClick={onOpenApp}>Buka Dashboard <ArrowRight size={18} /></button></div></section>
+        <section className="landing-final"><div className="landing-container landing-final-inner"><span className="landing-eyebrow">SIAP DIPAKAI</span><h2>Siap mengatur tim AI<br />dengan lebih mudah?</h2><p>Buka dashboard dan mulai susun ruang kerja Anda.</p><button className="landing-button landing-button-white" onClick={onOpenApp}>Buka Dashboard <ArrowRight size={18} /></button></div></section>
       </main>
 
       <footer className="landing-footer"><div className="landing-container landing-footer-inner"><a className="landing-brand" href="#beranda"><span className="landing-brand-symbol"><Command size={21} /></span><span>AI Command <b>Center</b></span></a><span>Ruang kerja untuk mengelola agen dan tugas AI.</span><button type="button" onClick={onOpenApp}>Masuk ke dashboard <ArrowRight size={16} /></button></div></footer>

@@ -48,6 +48,8 @@ pub struct ProviderResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct Agent {
+    pub memory_enabled: bool,
+    pub supervisor: bool,
     pub id: Uuid,
     pub division_id: Uuid,
     pub name: String,
@@ -164,6 +166,7 @@ pub struct PatchAgent {
     pub system_prompt: Option<String>,
     pub primary_provider_id: Option<Uuid>,
     pub fallback_provider_id: Option<Option<Uuid>>,
+    #[serde(default,deserialize_with="nullable_agent")]
     pub next_agent_id: Option<Option<Uuid>>,
     pub allowed_tools: Option<Value>,
     pub schedule_cron: Option<Option<String>>,
@@ -251,4 +254,8 @@ fn empty_array() -> Value {
 }
 fn empty_object() -> Value {
     Value::Object(serde_json::Map::new())
+}
+
+fn nullable_agent<'de,D:serde::Deserializer<'de>>(d:D)->Result<Option<Option<Uuid>>,D::Error>{
+    Option::<Uuid>::deserialize(d).map(Some)
 }

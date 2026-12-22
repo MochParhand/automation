@@ -111,7 +111,7 @@ export function extractOutputDisplay(output: unknown): {
       (k) => typeof obj[k] === 'string' && (obj[k] as string).trim().length > 0,
     );
     if (textKey) {
-      const rest = Object.fromEntries(Object.entries(obj).filter(([k]) => k !== textKey));
+      const rest = Object.fromEntries(Object.entries(obj).filter(([k]) => k !== textKey && k !== "delegations"));
       return {
         primaryText: obj[textKey] as string,
         extraJson: Object.keys(rest).length > 0 ? JSON.stringify(rest, null, 2) : null,

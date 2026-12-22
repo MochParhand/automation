@@ -1,0 +1,8 @@
+.git
+.git-work
+.env
+backend/target
+backend/.local-pg
+backend/workspaces
+frontend/node_modules
+frontend/dist

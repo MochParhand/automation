@@ -236,6 +236,7 @@ dependencies = [
  "dotenvy",
  "futures-util",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "shared",
@@ -1551,9 +1552,12 @@ dependencies = [
 name = "shared"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "async-trait",
+ "base64 0.22.1",
  "chrono",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "sqlx",

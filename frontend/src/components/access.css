@@ -1,0 +1,162 @@
+.access-page {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  background: var(--neu-base);
+  padding: 20px;
+}
+
+.access-card {
+  margin: auto;
+  width: min(100%, 400px);
+  padding: 28px;
+  border: 1px solid var(--neu-border);
+  border-radius: 14px;
+  background: var(--neu-surface);
+  color: var(--neu-text-primary);
+  box-shadow: 0 4px 24px var(--neu-shadow-dark);
+  overflow-wrap: anywhere;
+  text-align: left;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.access-card::backdrop {
+  background: rgba(12, 12, 13, 0.56);
+  backdrop-filter: blur(4px);
+}
+
+dialog.access-card {
+  max-height: 88dvh;
+  overflow: auto;
+  width: min(94vw, 480px);
+}
+
+.access-card h1,
+.access-card h2 {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  margin: 14px 0 10px;
+  color: var(--neu-text-primary);
+}
+
+.access-card h2 {
+  font-size: 14px;
+  margin-top: 18px;
+}
+
+.access-card a {
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--neu-text-secondary);
+  text-decoration: none;
+}
+
+.access-card a:hover {
+  color: var(--neu-text-primary);
+}
+
+.access-card label,
+.access-card small {
+  display: block;
+  margin: 12px 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--neu-text-secondary);
+}
+
+.access-card small {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--neu-text-muted);
+  margin-bottom: 0;
+}
+
+.access-card input:not([type="checkbox"]),
+.access-card select {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  padding: 9px 11px;
+  border: 1px solid var(--neu-border);
+  border-radius: 8px;
+  background: var(--neu-surface);
+  color: var(--neu-text-primary);
+  font-size: 13px;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.access-card input:not([type="checkbox"]):focus,
+.access-card select:focus {
+  outline: none;
+  border-color: var(--neu-text-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--neu-text-primary) 12%, transparent);
+}
+
+.access-card button {
+  padding: 9px 14px;
+  border: 1px solid var(--btn-primary-bg);
+  border-radius: 8px;
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  margin: 4px 6px 4px 0;
+  transition: background-color 120ms ease, opacity 120ms ease;
+}
+
+.access-card button:hover:not(:disabled) {
+  background: var(--btn-primary-bg-hover);
+}
+
+.access-card button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.access-page button {
+  width: 100%;
+  margin-top: 8px;
+}
+
+.access-card > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 1px solid var(--neu-divider);
+  padding: 10px 0;
+}
+
+.access-card > div button {
+  border-color: var(--neu-border);
+  background: var(--neu-surface-soft);
+  color: var(--neu-text-primary);
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.access-card > div button:hover:not(:disabled) {
+  border-color: var(--neu-border-hover);
+  background: var(--neu-surface);
+}
+
+.access-card [role="alert"] {
+  color: var(--neu-rose);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--neu-rose) 28%, transparent);
+  background: color-mix(in srgb, var(--neu-rose) 6%, transparent);
+  margin: 10px 0;
+}
+
+[hidden] {
+  display: none !important;
+}
