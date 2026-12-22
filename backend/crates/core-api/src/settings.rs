@@ -7,9 +7,11 @@ use sqlx::Row;
 #[derive(Serialize)]
 pub(super) struct SettingsResponse {
     telegram_bot_token: Option<String>,
+    telegram_bot_token_masked: Option<String>,
     has_telegram_bot_token: bool,
     telegram_chat_id: Option<String>,
     notify_webhook_url: Option<String>,
+    notification_webhook_url: Option<String>,
 }
 
 pub(super) async fn get_settings(State(state): State<AppState>) -> ApiResult<SettingsResponse> {
@@ -47,9 +49,11 @@ pub(super) async fn get_settings(State(state): State<AppState>) -> ApiResult<Set
         }
     });
     Ok(Json(SettingsResponse {
+        telegram_bot_token_masked: masked.clone(),
         telegram_bot_token: masked,
         has_telegram_bot_token: token.is_some(),
         telegram_chat_id: chat_id,
+        notification_webhook_url: webhook.clone(),
         notify_webhook_url: webhook,
     }))
 }
@@ -63,15 +67,12 @@ pub(super) async fn put_settings(
         .ok_or_else(|| ApiError::bad("settings must be a JSON object"))?;
     let mut changes = Vec::new();
     for (key, value) in fields {
-        if ![
-            "telegram_bot_token",
-            "telegram_chat_id",
-            "notify_webhook_url",
-        ]
-        .contains(&key.as_str())
-        {
-            return Err(ApiError::bad("unknown setting"));
-        }
+        let canonical_key = match key.as_str() {
+            "telegram_bot_token" => "telegram_bot_token",
+            "telegram_chat_id" => "telegram_chat_id",
+            "notify_webhook_url" | "notification_webhook_url" => "notify_webhook_url",
+            _ => return Err(ApiError::bad("unknown setting")),
+        };
         let value = if value.is_null() {
             None
         } else {
@@ -83,7 +84,7 @@ pub(super) async fn put_settings(
                     .to_owned(),
             )
         };
-        if key == "notify_webhook_url" {
+        if canonical_key == "notify_webhook_url" {
             if let Some(url) = value.as_ref().filter(|v| !v.is_empty()) {
                 let parsed =
                     reqwest::Url::parse(url).map_err(|_| ApiError::bad("invalid webhook URL"))?;
@@ -92,7 +93,7 @@ pub(super) async fn put_settings(
                 }
             }
         }
-        changes.push((key.as_str(), value));
+        changes.push((canonical_key, value));
     }
     let mut tx = state.pool.begin().await?;
     for (key, value) in changes {

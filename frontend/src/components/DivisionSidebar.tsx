@@ -1,3 +1,4 @@
+import { Workflow } from 'lucide-react';
 import { useState } from 'react';
 import {
   Activity,
@@ -11,9 +12,10 @@ import {
 import type { CreateDivisionPayload, Division } from '../types/api';
 import { formatUsd } from '../lib/format';
 
-export type AppView = 'chat' | 'agents' | 'providers' | 'finops';
+export type AppView = 'chat' | 'agents' | 'providers' | 'finops' | 'operations';
 
 interface DivisionSidebarProps {
+  admin: boolean;
   divisions: Division[];
   selectedDivisionId: string | null;
   activeView: AppView;
@@ -29,7 +31,7 @@ interface DivisionSidebarProps {
   onUpdateApiBaseUrl: (url: string) => void;
 }
 
-export function DivisionSidebar({
+export function DivisionSidebar({ admin,
   divisions,
   selectedDivisionId,
   activeView,
@@ -74,6 +76,7 @@ export function DivisionSidebar({
     { id: 'chat', label: 'Ruang Chat', icon: Terminal },
     { id: 'agents', label: 'Agen AI', icon: Command },
     { id: 'providers', label: 'Provider & API Key', icon: Sliders },
+    { id: 'operations', label: 'Kontrol divisi', icon: Workflow },
     { id: 'finops', label: 'Pantau Biaya', icon: Activity },
   ];
 
@@ -198,7 +201,7 @@ export function DivisionSidebar({
           </span>
           <button
             type="button"
-            onClick={() => setShowNewDiv((v) => !v)}
+            hidden={!admin} onClick={() => setShowNewDiv((v) => !v)}
             className={`neu-btn-sm flex items-center gap-1 rounded-lg px-2 py-1 font-mono text-[10px] font-medium text-neu-primary ${
               showNewDiv ? 'neu-pressed text-neu-accent' : ''
             }`}
@@ -301,7 +304,7 @@ export function DivisionSidebar({
             MENU
           </div>
           <div className="space-y-2.5">
-            {navItems.map((item) => {
+            {navItems.filter(t=>admin || t.id==="finops" || t.id==="chat").map((item) => {
               const Icon = item.icon;
               const active = activeView === item.id;
               return (

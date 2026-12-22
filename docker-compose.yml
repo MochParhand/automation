@@ -14,5 +14,56 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  core-api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: core-api
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgres://automation:automation@postgres:5432/automation
+      PORT: "3001"
+    ports:
+      - "3001:3001"
+    volumes:
+      - workspaces_data:/app/backend/workspaces
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: worker
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgres://automation:automation@postgres:5432/automation
+    volumes:
+      - workspaces_data:/app/backend/workspaces
+    depends_on:
+      postgres:
+        condition: service_healthy
+      core-api:
+        condition: service_started
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:3001/api/v1}
+    ports:
+      - "5173:80"
+    depends_on:
+      - core-api
+    restart: unless-stopped
+
 volumes:
   postgres_data:
+  workspaces_data:
