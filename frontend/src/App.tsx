@@ -1,3 +1,5 @@
+import { Operations } from './components/Operations';
+import { Workflow } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
@@ -40,14 +42,15 @@ import { AgentsView } from './components/AgentsView';
 import { ProvidersView } from './components/ProvidersView';
 import { FinOpsView } from './components/FinOpsView';
 import { NotificationsModal } from './components/NotificationsModal';
-import { LandingPage } from './components/LandingPage';
+import { Account, type User } from './components/Access';
+import { ContextRail } from './components/ContextRail';
 
-export function App() {
+export function App({user}: {user: User}) {
+  const admin = user.role === 'admin';
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = localStorage.getItem('acc_theme');
     return saved === 'dark' ? 'dark' : 'light';
   });
-  const [showLanding, setShowLanding] = useState(() => window.location.pathname !== '/app');
   const [demoMode, setDemoMode] = useState(false);
   const [healthStatus, setHealthStatus] = useState<'online' | 'offline' | 'checking'>('checking');
   const [apiBaseUrlState, setApiBaseUrlState] = useState(getApiBaseUrl());
@@ -110,7 +113,7 @@ export function App() {
 
       const [divs, provs, summary, tools] = await Promise.all([
         api.getDivisions(),
-        api.getProviders(),
+        admin ? api.getProviders() : Promise.resolve([]),
         api.getUsageSummary().catch(() => null),
         api.getTools().catch(() => DEFAULT_TOOLS),
       ]);
@@ -207,15 +210,11 @@ export function App() {
     localStorage.setItem('acc_theme', theme);
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
-      meta.setAttribute('content', theme === 'light' ? '#F7FBFA' : '#122B2A');
+      meta.setAttribute('content', theme === 'light' ? '#FAFAFA' : '#111113');
     }
   }, [theme]);
 
-  useEffect(() => {
-    const handlePopState = () => setShowLanding(window.location.pathname !== '/app');
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
-  }, []);
+
 
   useEffect(() => {
     loadBootstrap();
@@ -434,6 +433,7 @@ export function App() {
     { id: 'chat', label: 'Chat', title: 'Ruang Chat', icon: Terminal },
     { id: 'agents', label: 'Agen', title: 'Agen AI', icon: Command },
     { id: 'providers', label: 'API Key', title: 'Provider & API Key', icon: Sliders },
+    { id: 'operations', label: 'Kontrol', title: 'Kontrol divisi', icon: Workflow },
     { id: 'finops', label: 'Biaya', title: 'Pantau Biaya', icon: Activity },
   ];
 
@@ -451,27 +451,18 @@ export function App() {
       title: 'Pilih model yang paling cocok.',
       detail: 'Hubungkan penyedia AI dan kelola kunci API dalam satu tempat.',
     },
+    operations: {title:'Kontrol divisi', detail:'Atur alur agen, batasi biaya, dan tinjau aktivitas.'},
     finops: {
       title: 'Biaya AI tetap terkendali.',
       detail: 'Pantau pemakaian dan anggaran setiap divisi secara jelas.',
     },
   }[activeView];
 
-  const openApp = () => {
-    window.history.pushState({}, '', '/app');
-    setShowLanding(false);
-  };
-
-  const openLanding = () => {
-    window.history.pushState({}, '', '/');
-    setShowLanding(true);
-  };
-
-  if (showLanding) return <LandingPage onOpenApp={openApp} />;
+  const openLanding = () => window.location.assign('/');
 
   return (
     <div className="app-shell flex h-dvh w-full overflow-hidden bg-neu text-neu-primary">
-      <DivisionSidebar
+      <DivisionSidebar admin={admin}
         divisions={divisions}
         selectedDivisionId={selectedDivisionId}
         activeView={activeView}
@@ -489,6 +480,7 @@ export function App() {
         }}
         onUpdateApiBaseUrl={(url) => {
           setApiBaseUrl(url);
+          window.location.reload();
           setApiBaseUrlState(url);
           setDemoMode(false);
         }}
@@ -517,7 +509,7 @@ export function App() {
             </button>
             <div className="flex min-w-0 flex-col">
               <span className="text-[10px] font-bold uppercase tracking-[0.18em] text-neu-accent">
-                Workspace / {activeView === 'chat' ? 'Ruang Chat' : activeView === 'agents' ? 'Agen AI' : activeView === 'providers' ? 'Provider' : 'Biaya'}
+                Workspace / {activeView === 'chat' ? 'Ruang Chat' : activeView === 'agents' ? 'Agen AI' : activeView === 'providers' ? 'Provider' : activeView === 'operations' ? 'Kontrol' : 'Biaya'}
               </span>
               <span className="truncate text-sm font-bold tracking-tight text-neu-primary sm:text-base">
                 {selectedDivision ? selectedDivision.name : 'Pusat Kendali AI'}
@@ -596,10 +588,10 @@ export function App() {
 
             <span className="h-3.5 w-px bg-neu-sep" />
 
-            {/* Tactile Notification Settings Button */}
+            <Account user={user} />
             <button
               type="button"
-              onClick={handleOpenNotifications}
+              hidden={!admin} onClick={handleOpenNotifications}
               className={`neu-btn-sm flex h-6 w-6 items-center justify-center rounded-full text-neu-secondary hover:text-neu-primary ${
                 notifOpen ? 'neu-pressed text-neu-accent' : ''
               }`}
@@ -670,54 +662,74 @@ export function App() {
           </div>
         </section>
 
-        {/* Active Module Workspace */}
-        <main className="app-main min-h-0 flex-1 overflow-hidden">
-          {activeView === 'chat' && (
-            <GroupChatView
-              division={selectedDivision}
-              agents={agents}
-              messages={messages}
-              artifactsByTask={artifactsByTask}
-              loading={loadingFeed}
-              onRefresh={() => selectedDivisionId && loadDivisionData(selectedDivisionId, true)}
-              onSendCommand={handleSendCommand}
-              onTaskAction={handleTaskAction}
-              onNavigateToAgents={() => setActiveView('agents')}
-              onNotify={showToast}
-            />
-          )}
-          {activeView === 'agents' && (
-            <AgentsView
-              division={selectedDivision}
-              agents={agents}
-              providers={providers}
-              availableTools={availableTools}
-              onCreateAgent={handleCreateAgent}
-              onUpdateAgent={handleUpdateAgent}
-              onNavigateToProviders={() => setActiveView('providers')}
-            />
-          )}
-          {activeView === 'providers' && (
-            <ProvidersView
-              providers={providers}
-              onCreateProvider={handleCreateProvider}
-              onUpdateProvider={handleUpdateProvider}
-              onDeleteProvider={handleDeleteProvider}
-              onTestLlm={handleTestLlm}
-            />
-          )}
-          {activeView === 'finops' && (
-            <FinOpsView
-              usage={usage}
-              loading={loadingUsage}
-              onRefresh={() => loadUsage(true)}
-            />
-          )}
-        </main>
+        {/* Active Module Workspace + Right Context Rail (Variant 1 3-Column Command Layout) */}
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          <main className="app-main min-h-0 min-w-0 flex-1 overflow-hidden">
+            {activeView === 'chat' && (
+              <GroupChatView role={user.role}
+                division={selectedDivision}
+                agents={agents}
+                messages={messages}
+                artifactsByTask={artifactsByTask}
+                loading={loadingFeed}
+                onRefresh={() => selectedDivisionId && loadDivisionData(selectedDivisionId, true)}
+                onSendCommand={handleSendCommand}
+                onTaskAction={handleTaskAction}
+                onNavigateToAgents={() => setActiveView('agents')}
+                onNotify={showToast}
+              />
+            )}
+            {activeView === 'agents' && (
+              <AgentsView
+                division={selectedDivision}
+                agents={agents}
+                providers={providers}
+                availableTools={availableTools}
+                onCreateAgent={handleCreateAgent}
+                onUpdateAgent={handleUpdateAgent}
+                onNavigateToProviders={() => setActiveView('providers')}
+              />
+            )}
+            {activeView === 'providers' && (
+              <ProvidersView
+                providers={providers}
+                onCreateProvider={handleCreateProvider}
+                onUpdateProvider={handleUpdateProvider}
+                onDeleteProvider={handleDeleteProvider}
+                onTestLlm={handleTestLlm}
+              />
+            )}
+            {admin && activeView === 'operations' && (demoMode
+              ? <p className="p-5">Matikan mode demo untuk mengelola divisi.</p>
+              : <Operations key={selectedDivisionId} division={selectedDivision} refresh={async () => {
+                await loadBootstrap();
+                if (selectedDivisionId) await loadDivisionData(selectedDivisionId);
+              }} />)}
+            {activeView === 'finops' && (
+              <FinOpsView
+                usage={usage}
+                loading={loadingUsage}
+                onRefresh={() => loadUsage(true)}
+              />
+            )}
+          </main>
+
+          <ContextRail
+            division={selectedDivision}
+            divisions={divisions}
+            agents={agents}
+            providers={providers}
+            messages={messages}
+            artifactsByTask={artifactsByTask}
+            usage={usage}
+            onSelectChat={() => setActiveView('chat')}
+            onSelectFinOps={() => setActiveView('finops')}
+          />
+        </div>
 
         {/* Mobile Tactile Bottom Navigation */}
-        <nav className="app-mobile-nav grid grid-cols-4 gap-2 border-t neu-divider bg-neu px-3 py-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))] md:hidden">
-          {mobileTabs.map((tab) => {
+        <nav style={{gridTemplateColumns:admin?"repeat(5,minmax(0,1fr))":"1fr 1fr"}} className="app-mobile-nav grid gap-2 border-t neu-divider bg-neu px-3 py-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))] md:hidden">
+          {mobileTabs.filter(t=>admin || t.id==="chat" || t.id==="finops").map((tab) => {
             const Icon = tab.icon;
             const active = activeView === tab.id;
             return (

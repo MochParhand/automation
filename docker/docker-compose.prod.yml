@@ -65,6 +65,9 @@ services:
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:?POSTGRES_USER must be set}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB must be set}
       PORT: "3001"
+      API_TOKEN: ${API_TOKEN:?API_TOKEN must be set}
+      SECRET_ENCRYPTION_KEY: ${SECRET_ENCRYPTION_KEY:?SECRET_ENCRYPTION_KEY must be set}
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:?FRONTEND_ORIGIN must be set}
       RUST_LOG: ${RUST_LOG_API:-core_api=info,tower_http=warn}
       WORKSPACES_DIR: /app/backend/workspaces
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
@@ -85,7 +88,7 @@ services:
     security_opt:
       - no-new-privileges:true
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3001/api/v1/health | grep -q '\"db\":\"connected\"'"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3001/api/v1/auth/setup | grep -q '\"needs_setup\":'"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -106,6 +109,8 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:?POSTGRES_USER must be set}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB must be set}
+      SECRET_ENCRYPTION_KEY: ${SECRET_ENCRYPTION_KEY:?SECRET_ENCRYPTION_KEY must be set}
+      ENABLE_WORKSPACE_COMMANDS: "false"
       RUST_LOG: ${RUST_LOG_WORKER:-worker=info,shared=info}
       WORKSPACES_DIR: /app/backend/workspaces
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}

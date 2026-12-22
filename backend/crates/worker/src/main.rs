@@ -1,4 +1,5 @@
 mod notifications;
+mod intelligence;
 mod tools;
 
 use anyhow::Context;
@@ -26,6 +27,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
     let pool = db::connect(&env::var("DATABASE_URL")?).await?;
+    shared::secrets::validate_key()?;
     let scheduler_pool = pool.clone();
     let mut scheduler = JobScheduler::new().await.map_err(anyhow::Error::msg)?;
     scheduler
@@ -74,7 +76,7 @@ async fn main() -> anyhow::Result<()> {
 
 async fn claim_task(pool: &PgPool) -> Result<Option<Task>, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let task = sqlx::query_as::<_, Task>("SELECT * FROM tasks WHERE status='queued' OR (status='running' AND updated_at < now() - interval '10 minutes') ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1")
+    let task = sqlx::query_as::<_, Task>("SELECT * FROM tasks WHERE (status='queued' OR (status='running' AND updated_at < now() - interval '10 minutes')) AND budget_available(division_id) ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1")
         .fetch_optional(&mut *tx).await?;
     let task = if let Some(task) = task {
         let claimed = sqlx::query_as::<_, Task>(
@@ -94,8 +96,9 @@ async fn claim_task(pool: &PgPool) -> Result<Option<Task>, sqlx::Error> {
 }
 
 async fn execute_task(pool: &PgPool, task: &Task) -> anyhow::Result<()> {
-    let agent = sqlx::query_as::<_, Agent>("SELECT * FROM agents WHERE id=$1 AND is_active=true")
+    let mut agent = sqlx::query_as::<_, Agent>("SELECT * FROM agents WHERE id=$1 AND is_active=true AND division_id=$2")
         .bind(task.agent_id)
+        .bind(task.division_id)
         .fetch_one(pool)
         .await
         .context("agent inactive or missing")?;
@@ -108,15 +111,20 @@ async fn execute_task(pool: &PgPool, task: &Task) -> anyhow::Result<()> {
         prompt.push_str("\n\nRevision feedback:\n");
         prompt.push_str(feedback);
     }
-    let final_content = run_agent(pool, task, &agent, prompt).await?;
+    let team = intelligence::prepare(pool,task,&mut agent,&mut prompt).await?;
+    let reply = run_agent(pool, task, &agent, prompt).await?;
+    let mut output = if let Some(team)=team {
+        intelligence::plan(&reply,&team)?
+    }else{json!({"content":reply})};
+    let final_content=output["content"].as_str().unwrap_or_default().to_string();
     let artifacts: Vec<String> = workspace::list_files(task.id)?
         .into_iter()
         .map(|(name, _)| name)
         .collect();
     let mut tx = pool.begin().await?;
-    let safe_content = sanitize_for_db(&final_content);
+    output["artifacts"]=json!(artifacts);
     sqlx::query("UPDATE tasks SET status='waiting_approval',output_result=$2,updated_at=now() WHERE id=$1 AND status='running'")
-        .bind(task.id).bind(json!({"content":safe_content,"artifacts":artifacts})).execute(&mut *tx).await?;
+        .bind(task.id).bind(output).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO task_logs (task_id,level,message) VALUES ($1,'info','Task completed; awaiting approval')")
         .bind(task.id).execute(&mut *tx).await?;
     tx.commit().await?;
@@ -156,6 +164,7 @@ async fn run_agent(
     }
     const MAX_TOOL_CALLS: usize = 8;
     let mut used_calls = 0usize;
+    let mut retries=0;
     loop {
         let final_only = used_calls >= MAX_TOOL_CALLS;
         let call_system = if final_only {
@@ -164,15 +173,35 @@ async fn run_agent(
             system.clone()
         };
         log_task(pool, task.id, "info", "Calling LLM provider").await?;
-        let reply = llm::generate_with_fallback(
+        // Serialize the budget check and charge for each division across workers.
+        let mut charge = pool.begin().await?;
+        sqlx::query("SELECT id FROM divisions WHERE id=$1 FOR NO KEY UPDATE")
+            .bind(task.division_id).fetch_one(&mut *charge).await?;
+        let available:bool=sqlx::query_scalar("SELECT budget_available($1)")
+            .bind(task.division_id).fetch_one(&mut *charge).await?;
+        anyhow::ensure!(available,"Anggaran bulanan divisi habis");
+        let result = llm::generate_with_fallback(
             pool,
             agent.primary_provider_id,
             agent.fallback_provider_id,
             &call_system,
             &prompt,
         )
-        .await?;
-        record_usage(pool, task, &reply).await?;
+        .await;
+        let reply=match result {
+            Err(ref e) if retries<2 && intelligence::transient(e)=>{
+                charge.rollback().await?;
+                retries+=1;
+                let delay=if retries==1 {3} else {10};
+                log_task(pool,task.id,"warn",&format!("Gangguan provider. Coba ulang {retries}/2 dalam {delay} detik.")).await?;
+                tokio::time::sleep(Duration::from_secs(delay)).await;
+                continue;
+            }
+            other=>other?,
+        };
+        retries=0;
+        record_usage(&mut charge, task, &reply).await?;
+        charge.commit().await?;
         if !final_only && !allowed.is_empty() {
             if let Some(calls) = parse_tool_calls(&reply.content) {
                 for (name, mut arguments) in calls.into_iter().take(MAX_TOOL_CALLS - used_calls) {
@@ -244,6 +273,7 @@ async fn run_agent(
                 continue;
             }
         }
+        if agent.supervisor && task.parent_task_id.is_none(){return Ok(reply.content);}
         if let Some(final_text) = parse_final(&reply.content) {
             return Ok(final_text);
         }
@@ -301,7 +331,7 @@ fn parse_final(content: &str) -> Option<String> {
 }
 
 async fn record_usage(
-    pool: &PgPool,
+    pool: &mut sqlx::PgConnection,
     task: &Task,
     reply: &llm::LlmReply,
 ) -> Result<(), sqlx::Error> {
@@ -364,7 +394,7 @@ async fn fail_task(pool: &PgPool, id: Uuid, message: &str) -> Result<(), sqlx::E
 async fn enqueue_scheduled(pool: &PgPool) -> anyhow::Result<()> {
     let now = Utc::now().with_nanosecond(0).context("invalid timestamp")?;
     let agents = sqlx::query_as::<_, Agent>(
-        "SELECT * FROM agents WHERE is_active=true AND schedule_cron IS NOT NULL",
+        "SELECT * FROM agents WHERE is_active=true AND schedule_cron IS NOT NULL AND budget_available(division_id)",
     )
     .fetch_all(pool)
     .await?;

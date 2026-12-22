@@ -88,6 +88,8 @@ export interface TestLlmResponse {
 }
 
 export interface Agent {
+  memory_enabled?: boolean;
+  supervisor?: boolean;
   id: string;
   division_id: string;
   name: string;
@@ -193,4 +195,39 @@ export interface TaskArtifact {
   mime_type: string;
   download_url: string;
   preview_content?: string;
+}
+
+export type UserRole = 'admin' | 'member' | 'viewer';
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  role: UserRole;
+  active: boolean;
+}
+
+export interface AuthStatusResponse {
+  needs_setup: boolean;
+}
+
+export interface AuthResponse {
+  token: string;
+  user: AuthUser;
+}
+
+export interface AuthCredentialsPayload {
+  email: string;
+  password: string;
+}
+
+export interface CreateUserPayload {
+  email: string;
+  password: string;
+  role: UserRole;
+}
+
+export interface UpdateUserPayload {
+  role?: UserRole;
+  active?: boolean;
+  password?: string;
 }

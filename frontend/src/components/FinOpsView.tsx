@@ -127,7 +127,8 @@ export function FinOpsView({ usage, loading, onRefresh }: FinOpsViewProps) {
                       <span className="flex items-center gap-2 font-mono text-[11px] text-neu-secondary">
                         <span className={`h-1.5 w-1.5 rounded-full ${ledColor}`} />
                         <strong className="text-neu-primary">{formatUsd(div.cost_usd)}</strong> /{' '}
-                        {formatUsd(div.budget_usd, 0)} ({pct.toFixed(0)}%)
+                        {div.budget_usd === 0 ? 'Tanpa batas' : formatUsd(div.budget_usd) + ' (' + pct.toFixed(0) + '%)'}
+                        {div.budget_usd > 0 && div.cost_usd >= div.budget_usd && ' · Anggaran habis'}
                       </span>
                     </div>
                     {/* Carved Inset Progress Track */}

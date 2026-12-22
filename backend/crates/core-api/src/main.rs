@@ -2,6 +2,7 @@ use axum::{
     body::Body,
     extract::{Path, Query, State},
     http::{header, HeaderValue, StatusCode},
+    middleware,
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -14,10 +15,13 @@ use shared::{db, llm, models::*, workspace};
 use sqlx::{FromRow, PgPool};
 use std::env;
 use tokio::io::AsyncReadExt;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::CorsLayer;
 use uuid::Uuid;
 
 mod settings;
+mod auth;
+mod operations;
+mod intelligence;
 
 #[derive(Clone)]
 struct AppState {
@@ -37,11 +41,16 @@ impl ApiError {
     fn conflict(message: impl Into<String>) -> Self {
         Self(StatusCode::CONFLICT, message.into())
     }
+    fn internal(error: anyhow::Error) -> Self {
+        tracing::error!(%error, "secret operation failed");
+        Self(StatusCode::INTERNAL_SERVER_ERROR, "secret operation failed".into())
+    }
 }
 
 impl From<sqlx::Error> for ApiError {
     fn from(error: sqlx::Error) -> Self {
         match error {
+            sqlx::Error::Database(ref e) if e.code().as_deref()==Some("23514") => Self::bad(e.message()),
             sqlx::Error::RowNotFound => Self::not_found("resource not found"),
             sqlx::Error::Database(ref e)
                 if e.is_unique_violation() || e.is_foreign_key_violation() =>
@@ -83,6 +92,11 @@ async fn main() -> anyhow::Result<()> {
         .init();
     let pool = db::connect(&env::var("DATABASE_URL")?).await?;
     sqlx::migrate!("./migrations").run(&pool).await?;
+    shared::secrets::encrypt_existing_keys(&pool).await?;
+    auth::validate_setup(&pool).await?;
+    let origin: HeaderValue = env::var("FRONTEND_ORIGIN")
+        .unwrap_or_else(|_| "http://localhost:5173".into())
+        .parse()?;
     let state = AppState { pool };
     let app = Router::new()
         .route("/health", get(health))
@@ -108,13 +122,25 @@ async fn main() -> anyhow::Result<()> {
             "/tasks/:task_id/artifacts/*filename",
             get(download_artifact),
         )
+        .route("/agents/:id/intelligence", axum::routing::put(intelligence::options))
+        .route("/knowledge/:id", get(intelligence::docs).post(intelligence::add))
+        .route("/knowledge/:division/:id", axum::routing::delete(intelligence::remove))
+        .route("/activity",get(operations::activity))
+        .route("/divisions/:id/budget",axum::routing::put(operations::budget))
         .route("/usage/summary", get(usage_summary))
+        .route("/auth/me",get(auth::me))
+        .route("/auth/logout",post(auth::logout))
+        .route("/users",get(auth::list).post(auth::create))
+        .route("/users/:id",axum::routing::patch(auth::update))
+        .route_layer(middleware::from_fn_with_state(state.clone(), auth::authorize))
+        .route("/auth/setup",get(auth::status).post(auth::setup))
+        .route("/auth/login",post(auth::login))
         .with_state(state)
         .layer(
             CorsLayer::new()
-                .allow_origin(Any)
-                .allow_methods(Any)
-                .allow_headers(Any),
+                .allow_origin(origin)
+                .allow_methods([axum::http::Method::GET, axum::http::Method::POST, axum::http::Method::PATCH, axum::http::Method::PUT, axum::http::Method::DELETE])
+                .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]),
         );
     let port: u16 = env::var("PORT").unwrap_or_else(|_| "3001".into()).parse()?;
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
@@ -216,7 +242,7 @@ async fn create_provider(
     )?;
     let provider = sqlx::query_as::<_, LlmProviderConfig>("INSERT INTO llm_providers (name,adapter_type,base_url,api_key_env_var,api_key,model_name,input_cost_per_1m,output_cost_per_1m,is_flat_rate,is_active) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *")
         .bind(body.name).bind(body.adapter_type).bind(body.base_url)
-        .bind(optional_nonempty(body.api_key_env_var)).bind(optional_nonempty(body.api_key)).bind(body.model_name)
+        .bind(optional_nonempty(body.api_key_env_var)).bind(optional_nonempty(body.api_key).map(|key| shared::secrets::encrypt(&key)).transpose().map_err(ApiError::internal)?).bind(body.model_name)
         .bind(body.input_cost_per_1m).bind(body.output_cost_per_1m).bind(body.is_flat_rate).bind(body.is_active)
         .fetch_one(&state.pool).await?;
     Ok(Json(provider_response(provider)))
@@ -245,7 +271,7 @@ async fn patch_provider(
         provider.api_key_env_var = optional_nonempty(value);
     }
     if let Some(value) = body.api_key {
-        provider.api_key = optional_nonempty(value);
+        provider.api_key = optional_nonempty(value).map(|key| shared::secrets::encrypt(&key)).transpose().map_err(ApiError::internal)?;
     }
     if let Some(value) = body.model_name {
         provider.model_name = value;
@@ -393,11 +419,14 @@ async fn create_agent(
     State(state): State<AppState>,
     Json(body): Json<CreateAgent>,
 ) -> ApiResult<Agent> {
+    let mut tx=state.pool.begin().await?;
+    sqlx::query("LOCK TABLE agents IN SHARE ROW EXCLUSIVE MODE").execute(&mut *tx).await?;
     validate_tools(&body.allowed_tools)?;
     let agent = sqlx::query_as::<_, Agent>("INSERT INTO agents (division_id,name,role,system_prompt,primary_provider_id,fallback_provider_id,next_agent_id,allowed_tools,schedule_cron,is_active) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *")
         .bind(body.division_id).bind(body.name).bind(body.role).bind(body.system_prompt).bind(body.primary_provider_id)
         .bind(body.fallback_provider_id).bind(body.next_agent_id).bind(body.allowed_tools).bind(body.schedule_cron).bind(body.is_active)
-        .fetch_one(&state.pool).await?;
+        .fetch_one(&mut *tx).await?;
+    tx.commit().await?;
     Ok(Json(agent))
 }
 
@@ -406,9 +435,11 @@ async fn patch_agent(
     Path(id): Path<Uuid>,
     Json(body): Json<PatchAgent>,
 ) -> ApiResult<Agent> {
+    let mut tx=state.pool.begin().await?;
+    sqlx::query("LOCK TABLE agents IN SHARE ROW EXCLUSIVE MODE").execute(&mut *tx).await?;
     let mut agent = sqlx::query_as::<_, Agent>("SELECT * FROM agents WHERE id=$1")
         .bind(id)
-        .fetch_one(&state.pool)
+        .fetch_one(&mut *tx)
         .await?;
     if let Some(v) = body.name {
         agent.name = v;
@@ -441,7 +472,8 @@ async fn patch_agent(
     let agent = sqlx::query_as::<_, Agent>("UPDATE agents SET name=$2,role=$3,system_prompt=$4,primary_provider_id=$5,fallback_provider_id=$6,next_agent_id=$7,allowed_tools=$8,schedule_cron=$9,is_active=$10 WHERE id=$1 RETURNING *")
         .bind(id).bind(agent.name).bind(agent.role).bind(agent.system_prompt).bind(agent.primary_provider_id)
         .bind(agent.fallback_provider_id).bind(agent.next_agent_id).bind(agent.allowed_tools).bind(agent.schedule_cron).bind(agent.is_active)
-        .fetch_one(&state.pool).await?;
+        .fetch_one(&mut *tx).await?;
+    tx.commit().await?;
     Ok(Json(agent))
 }
 
@@ -514,6 +546,7 @@ async fn create_command(
             .fetch_optional(&state.pool)
             .await?
             .ok_or_else(|| ApiError::bad("agent is not active in this division"))?;
+    operations::check_budget(&state.pool,id).await?;
     let task = sqlx::query_as::<_, Task>("INSERT INTO tasks (division_id,agent_id,instruction,input_payload) VALUES ($1,$2,$3,$4) RETURNING *")
         .bind(id).bind(agent.id).bind(body.instruction).bind(body.input_payload).fetch_one(&state.pool).await?;
     Ok(Json(task))
@@ -538,6 +571,7 @@ async fn task_action(
     if task.status != "waiting_approval" {
         return Err(ApiError::conflict("task is not waiting for approval"));
     }
+    if body.action=="revise" {operations::check_budget(&mut *tx,task.division_id).await?;}
     let status = match body.action.as_str() {
         "approve" => "approved",
         "revise" => "queued",
@@ -551,6 +585,11 @@ async fn task_action(
         .execute(&mut *tx)
         .await?;
     if body.action == "approve" {
+        if let Some(plan)=task.output_result.as_ref().and_then(|v|v.get("delegations")) {
+            intelligence::dispatch(&mut tx,&task,plan).await?;
+            tx.commit().await?;
+            return Ok(Json(updated));
+        }
         let next: Option<Uuid> = sqlx::query_scalar("SELECT next_agent_id FROM agents WHERE id=$1")
             .bind(task.agent_id)
             .fetch_one(&mut *tx)

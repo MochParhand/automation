@@ -1,10 +1,10 @@
 # Sprint 2 · Kendalikan eksekusi dan hilangkan duplikasi
 
-Tujuan sprint adalah memastikan satu perintah menghasilkan satu tugas, keputusan pengguna berlaku pada versi yang dilihat, dan kegagalan jaringan tidak menghapus draf. Kode awal berasal dari setup/ai-sprint-1 pada cbc9d19. Dokumen ini menetapkan target implementasi. Perilaku tersebut belum dinyatakan lulus.
+Tujuan sprint adalah memastikan satu perintah menghasilkan satu tugas, keputusan pengguna berlaku pada versi yang dilihat, dan kegagalan jaringan tidak menghapus draf. Basis integration/sprint-2 menggabungkan main 1d713f5 dan setup/ai-sprint-2 c5d99c8. Laporan Sprint 1 adalah bukti historis. Dokumen ini menetapkan target implementasi. Perilaku tersebut belum dinyatakan lulus.
 
 ## Mulai tanpa mengulang audit
 
-1. Buka branch jalur sendiri dari [papan tugas](TASK-BOARD.md). Setiap jalur berasal dari setup/ai-sprint-2. Jangan mulai dari main atau sprint1/*.
+1. Buka branch jalur sendiri dari [papan tugas](TASK-BOARD.md). Sinkronkan dengan integration/sprint-2 sebelum mulai. Jangan mulai dari main atau sprint1/*.
 2. Catat SHA awal dan cek perubahan lokal. Baca [kontrak](API-CONTRACT.md) dan hanya bagian [kriteria](ACCEPTANCE-CRITERIA.md) terkait. Lihat [pengujian](TESTING.md) untuk bukti yang harus dikumpulkan.
 3. Kerjakan tahap A paralel. FE memakai respons tiruan untuk API baru. QA menulis tes reproduksi lebih dulu. INF menjaga pemeriksaan lama tetap berjalan.
 4. Uji gabungan pada salinan sementara dari basis yang sama setelah keempat jalur siap. Periksa diff, gabungkan lokal BE → FE → QA → INF di salinan itu dan jalankan semua tes. Jangan push hasil integrasi tanpa arahan pemilik. Kembalikan kegagalan ke pemilik jalur.

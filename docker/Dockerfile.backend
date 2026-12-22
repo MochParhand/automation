@@ -65,7 +65,7 @@ USER 10001:10001
 EXPOSE 3001
 
 HEALTHCHECK --interval=10s --timeout=3s --start-period=15s --retries=5 \
-    CMD curl -fsS "http://127.0.0.1:${PORT:-3001}/api/v1/health" | grep -q '"db":"connected"'
+    CMD curl -fsS "http://127.0.0.1:${PORT:-3001}/api/v1/auth/setup" | grep -q '"needs_setup":'
 
 ENTRYPOINT ["/usr/local/bin/core-api"]
 
@@ -94,7 +94,7 @@ WORKDIR /app/backend
 
 COPY --from=builder --chown=10001:10001 /app/backend/target/release/worker /usr/local/bin/worker
 COPY --chown=10001:10001 docker/scripts/worker-healthcheck.sh /usr/local/bin/worker-healthcheck.sh
-RUN chmod 0755 /usr/local/bin/worker-healthcheck.sh
+RUN sed -i 's/\r$//' /usr/local/bin/worker-healthcheck.sh && chmod 0755 /usr/local/bin/worker-healthcheck.sh
 
 ENV RUST_LOG=worker=info,shared=info \
     WORKSPACES_DIR=/app/backend/workspaces \

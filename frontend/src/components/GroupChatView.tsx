@@ -35,6 +35,7 @@ import { extractOutputDisplay, formatBytes, formatTime, getStatusMeta } from '..
 
 interface GroupChatViewProps {
   division: Division | null;
+  role: string;
   agents: Agent[];
   messages: ChatMessageTask[];
   artifactsByTask: Record<string, TaskArtifact[]>;
@@ -61,7 +62,7 @@ const isCodeOrTextArtifact = (a: TaskArtifact) =>
     a.name,
   );
 
-export function GroupChatView({
+export function GroupChatView({ role,
   division,
   agents,
   messages,
@@ -79,6 +80,27 @@ export function GroupChatView({
   const [payloadText, setPayloadText] = useState('{}');
   const [payloadError, setPayloadError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const [mediaUrls, setMediaUrls] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    let active = true;
+    const urls: string[] = [];
+    const media = Object.values(artifactsByTask).flat().filter((artifact) =>
+      (isVideoArtifact(artifact) || isImageArtifact(artifact)) && artifact.download_url.startsWith('/'),
+    );
+    Promise.all(media.map(async (artifact) => {
+      try {
+        const blob = await api.fetchArtifactBlob(artifact.download_url);
+        if (!active) return null;
+        const url = URL.createObjectURL(blob);
+        urls.push(url);
+        return [artifact.download_url, url] as const;
+      } catch { return null; }
+    })).then((entries) => {
+      if (active) setMediaUrls(Object.fromEntries(entries.filter((entry): entry is readonly [string, string] => entry !== null)));
+    });
+    return () => { active = false; urls.forEach(URL.revokeObjectURL); };
+  }, [artifactsByTask]);
 
   const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
   const [revisingTaskId, setRevisingTaskId] = useState<string | null>(null);
@@ -131,7 +153,7 @@ export function GroupChatView({
     }
   };
 
-  const handleDownloadArtifact = (artifact: TaskArtifact) => {
+  const handleDownloadArtifact = async (artifact: TaskArtifact) => {
     if (artifact.preview_content !== undefined && artifact.download_url.startsWith('#demo-')) {
       const blob = new Blob([artifact.preview_content], { type: artifact.mime_type || 'text/plain' });
       const blobUrl = URL.createObjectURL(blob);
@@ -143,13 +165,22 @@ export function GroupChatView({
       onNotify?.(`Mengunduh ${artifact.name}`, 'info');
       return;
     }
-    const url = api.resolveArtifactUrl(artifact.download_url);
+    let url: string;
+    try {
+      url = artifact.download_url.startsWith('/')
+        ? URL.createObjectURL(await api.fetchArtifactBlob(artifact.download_url))
+        : api.resolveArtifactUrl(artifact.download_url);
+    } catch {
+      onNotify?.('Gagal mengunduh file', 'error');
+      return;
+    }
     const a = document.createElement('a');
     a.href = url;
     a.download = artifact.name;
     a.target = '_blank';
     a.rel = 'noopener noreferrer';
     a.click();
+    if (url.startsWith('blob:')) setTimeout(() => URL.revokeObjectURL(url), 60_000);
   };
 
   const handleCopyPreview = async () => {
@@ -273,7 +304,7 @@ export function GroupChatView({
                 </p>
                 <button
                   type="button"
-                  onClick={onNavigateToAgents}
+                  hidden={role!=="admin"} onClick={onNavigateToAgents}
                   className="neu-btn mx-auto mt-5 inline-flex items-center gap-2 rounded-xl px-4 py-2.5 font-mono text-xs font-semibold text-neu-accent"
                 >
                   <Plus className="h-4 w-4" />
@@ -380,7 +411,7 @@ export function GroupChatView({
 
                           <div className="space-y-2.5">
                             {taskArtifacts.map((artifact) => {
-                              const resolvedUrl = api.resolveArtifactUrl(artifact.download_url);
+                              const resolvedUrl = mediaUrls[artifact.download_url] || (artifact.download_url.startsWith('/') ? '' : api.resolveArtifactUrl(artifact.download_url));
                               if (isVideoArtifact(artifact)) {
                                 return (
                                   <div
@@ -554,7 +585,7 @@ export function GroupChatView({
                     )}
 
                     {/* Tactile Approval Control Deck */}
-                    {msg.status === 'waiting_approval' && (
+                    {role !== 'viewer' && msg.status === 'waiting_approval' && (
                       <div className="mt-4 space-y-3 border-t neu-divider pt-3.5">
                         {nextAgent && (
                           <div className="flex items-center gap-1.5 font-mono text-[11px] text-neu-secondary">
@@ -661,7 +692,7 @@ export function GroupChatView({
         <div ref={feedEndRef} />
       </div>
 
-      {/* Tactile Bottom Command Deck */}
+      {role !== 'viewer' && (
       <div className="border-t neu-divider bg-neu px-4 py-3.5 sm:px-6">
         {/* Agent Selector Pills */}
         <div className="mb-3 flex items-center gap-2 overflow-x-auto py-1">
@@ -670,7 +701,7 @@ export function GroupChatView({
               <span>Belum ada agen di divisi ini. Buat agen dulu di menu Agen AI.</span>
               <button
                 type="button"
-                onClick={onNavigateToAgents}
+                hidden={role!=="admin"} onClick={onNavigateToAgents}
                 className="inline-flex cursor-pointer items-center gap-1 font-semibold text-neu-accent underline decoration-dotted underline-offset-4 hover:text-neu-primary"
               >
                 <span>Buka Agen AI</span>
@@ -785,7 +816,7 @@ export function GroupChatView({
             )}
           </button>
         </form>
-      </div>
+      </div>)}
 
       {/* Modal Pratinjau Kode / File */}
       {previewModal && (

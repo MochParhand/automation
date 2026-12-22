@@ -1,5 +1,6 @@
 # Version control & metadata
 .git
+.git-work
 .gitignore
 .github
 
@@ -14,6 +15,7 @@ client_secret*.json
 
 # Build outputs & runtime artifacts
 backend/target
+backend/.local-pg
 backend/workspaces
 workspaces
 frontend/node_modules
@@ -35,4 +37,3 @@ GEMINI.md
 Thumbs.db
 *.log
 *.tsbuildinfo
-.git-work

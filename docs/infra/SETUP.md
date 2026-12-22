@@ -13,7 +13,7 @@ Dokumen ini menjelaskan cara menyiapkan, menjalankan, dan menghentikan seluruh l
 - Port loopback host yang tersedia (default development):
   - `127.0.0.1:5432` — PostgreSQL 16
   - `127.0.0.1:3001` — Rust `core-api`
-  - `127.0.0.1:8080` — Frontend PWA (Nginx + reverse proxy `/api/`)
+  - `127.0.0.1:5173` — Frontend PWA (Nginx + reverse proxy `/api/` ke port internal container `8080`)
 
 > **Catatan Keamanan:** Seluruh binding port development dikunci ke `127.0.0.1` (loopback). Jangan mengubah binding menjadi `0.0.0.0` atau membuka akses publik untuk lingkungan development.
 
@@ -65,14 +65,18 @@ docker compose ps
 # 1. Cek kesiapan PostgreSQL
 docker compose exec -T postgres sh -c 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 
-# 2. Cek health Core API (langsung via loopback API)
-curl -fsS http://127.0.0.1:3001/api/v1/health
+# 2. Cek kesiapan Core API & database sebelum setup (/auth/setup tidak membutuhkan token)
+curl -fsS http://127.0.0.1:3001/api/v1/auth/setup
+# Output yang diharapkan: {"needs_setup":true} (atau false setelah admin dibuat)
+
+# 3. Cek /health dengan token sesi (tanpa sesi harus mengembalikan 401)
+curl -fsS -H "Authorization: Bearer <TOKEN_SESI>" http://127.0.0.1:3001/api/v1/health
 # Output yang diharapkan: {"db":"connected","status":"ok"}
 
-# 3. Cek Frontend dan proxy API lewat Nginx
-curl -fsS -I http://127.0.0.1:8080/
-curl -fsS http://127.0.0.1:8080/healthz
-curl -fsS http://127.0.0.1:8080/api/v1/health
+# 4. Cek Frontend dan proxy API lewat Nginx
+curl -fsS -I http://127.0.0.1:5173/
+curl -fsS http://127.0.0.1:5173/healthz
+curl -fsS http://127.0.0.1:5173/api/v1/auth/setup
 ```
 
 ### D. Menjalankan Hanya PostgreSQL (Untuk Dev Rust/Vite Langsung di Host)
@@ -115,8 +119,8 @@ Gunakan project name khusus dan file `docker/docker-compose.test.yml` agar tidak
 # Jalankan stack uji terisolasi (port 127.0.0.1:55432 & 127.0.0.1:13001)
 docker compose -p automation_test -f docker/docker-compose.test.yml up -d --wait
 
-# Verifikasi health API uji
-curl -fsS http://127.0.0.1:13001/api/v1/health
+# Verifikasi kesiapan API uji (endpoint setup tanpa token & /health terautentikasi)
+curl -fsS http://127.0.0.1:13001/api/v1/auth/setup
 
 # Setelah pengujian selesai, bersihkan hanya environment uji
 docker compose -p automation_test -f docker/docker-compose.test.yml down -v --remove-orphans

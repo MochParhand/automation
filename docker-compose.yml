@@ -4,6 +4,8 @@
 # - All host port bindings are restricted to 127.0.0.1 (loopback only).
 # - Existing `postgres_data` volume name is preserved to protect user data.
 # - `workspaces_data` is shared between `worker` (rw) and `core-api` (ro).
+# - Local fallback values for API_TOKEN / SECRET_ENCRYPTION_KEY are strictly for
+#   loopback development when `.env` is absent; override them in `.env`.
 # - For production, use `docker/docker-compose.prod.yml` with explicit secrets.
 
 x-logging: &default-logging
@@ -48,6 +50,9 @@ services:
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-automation}:${POSTGRES_PASSWORD:-automation}@postgres:5432/${POSTGRES_DB:-automation}
       PORT: "3001"
+      API_TOKEN: ${API_TOKEN:-dev-local-setup-token-change-me-32chars}
+      SECRET_ENCRYPTION_KEY: ${SECRET_ENCRYPTION_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:5173}
       RUST_LOG: ${RUST_LOG_API:-core_api=info,tower_http=info}
       WORKSPACES_DIR: /app/backend/workspaces
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
@@ -68,7 +73,7 @@ services:
     security_opt:
       - no-new-privileges:true
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3001/api/v1/health | grep -q '\"db\":\"connected\"'"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3001/api/v1/auth/setup | grep -q '\"needs_setup\":'"]
       interval: 10s
       timeout: 3s
       retries: 10
@@ -88,6 +93,8 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-automation}:${POSTGRES_PASSWORD:-automation}@postgres:5432/${POSTGRES_DB:-automation}
+      SECRET_ENCRYPTION_KEY: ${SECRET_ENCRYPTION_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      ENABLE_WORKSPACE_COMMANDS: ${ENABLE_WORKSPACE_COMMANDS:-false}
       RUST_LOG: ${RUST_LOG_WORKER:-worker=info,shared=info}
       WORKSPACES_DIR: /app/backend/workspaces
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
@@ -131,7 +138,7 @@ services:
       core-api:
         condition: service_healthy
     ports:
-      - "127.0.0.1:${FRONTEND_PORT:-8080}:8080"
+      - "127.0.0.1:${FRONTEND_PORT:-5173}:8080"
     networks:
       - frontend_net
     read_only: true

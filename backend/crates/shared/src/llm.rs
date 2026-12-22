@@ -281,7 +281,10 @@ pub fn effective_api_key(provider: &LlmProviderConfig) -> Option<String> {
         .api_key
         .as_deref()
         .filter(|key| !key.trim().is_empty())
-        .map(str::to_owned)
+        .and_then(|key| match crate::secrets::decrypt(key) {
+            Ok(value) => Some(value),
+            Err(error) => { tracing::error!(%error, "provider key decryption failed"); None }
+        })
         .or_else(|| {
             provider
                 .api_key_env_var
