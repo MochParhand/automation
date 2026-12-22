@@ -55,38 +55,60 @@ impl JobScheduler {
     }
 }
 
+pub fn validate_cron(expression: &str) -> Result<(), String> {
+    let fields: Vec<_> = expression.split_whitespace().collect();
+    let bounds: &[(u32, u32)] = match fields.len() {
+        5 => &[(0, 59), (0, 23), (1, 31), (1, 12), (0, 7)],
+        6 => &[(0, 59), (0, 59), (0, 23), (1, 31), (1, 12), (0, 7)],
+        _ => return Err("cron must have 5 or 6 fields".into()),
+    };
+    for (field, &(min, max)) in fields.iter().zip(bounds.iter()) {
+        let _ = field_matches(field, min, min, max)?;
+    }
+    Ok(())
+}
+
 pub fn cron_matches(expression: &str, now: DateTime<Utc>) -> Result<bool, String> {
     let fields: Vec<_> = expression.split_whitespace().collect();
-    let values: Vec<u32> = if fields.len() == 5 {
+    let specs: Vec<(u32, u32, u32)> = if fields.len() == 5 {
         vec![
-            now.minute(),
-            now.hour(),
-            now.day(),
-            now.month(),
-            now.weekday().num_days_from_sunday(),
+            (now.minute(), 0, 59),
+            (now.hour(), 0, 23),
+            (now.day(), 1, 31),
+            (now.month(), 1, 12),
+            (now.weekday().num_days_from_sunday(), 0, 7),
         ]
     } else if fields.len() == 6 {
         vec![
-            now.second(),
-            now.minute(),
-            now.hour(),
-            now.day(),
-            now.month(),
-            now.weekday().num_days_from_sunday(),
+            (now.second(), 0, 59),
+            (now.minute(), 0, 59),
+            (now.hour(), 0, 23),
+            (now.day(), 1, 31),
+            (now.month(), 1, 12),
+            (now.weekday().num_days_from_sunday(), 0, 7),
         ]
     } else {
         return Err("cron must have 5 or 6 fields".into());
     };
-    fields
-        .iter()
-        .zip(values)
-        .try_fold(true, |matched, (field, value)| {
-            Ok(matched && field_matches(field, value)?)
-        })
+    let mut all_matched = true;
+    for (i, (field, (value, min, max))) in fields.iter().zip(specs).enumerate() {
+        let is_dow = i == fields.len() - 1;
+        let matched = if is_dow && value == 0 {
+            field_matches(field, 0, min, max)? || field_matches(field, 7, min, max)?
+        } else {
+            field_matches(field, value, min, max)?
+        };
+        all_matched = all_matched && matched;
+    }
+    Ok(all_matched)
 }
 
-fn field_matches(field: &str, value: u32) -> Result<bool, String> {
-    field.split(',').try_fold(false, |matched, item| {
+fn field_matches(field: &str, value: u32, min: u32, max: u32) -> Result<bool, String> {
+    let mut matched = false;
+    for item in field.split(',') {
+        if item.is_empty() {
+            return Err("empty cron item".into());
+        }
         let (range, step) = match item.split_once('/') {
             Some((range, step)) => (range, step.parse::<u32>().map_err(|_| "invalid cron step")?),
             None => (item, 1),
@@ -95,18 +117,26 @@ fn field_matches(field: &str, value: u32) -> Result<bool, String> {
             return Err("zero cron step".into());
         }
         let (start, end) = if range == "*" {
-            (0, 59)
+            (min, max)
         } else if let Some((a, b)) = range.split_once('-') {
-            (
-                a.parse::<u32>().map_err(|_| "invalid cron range")?,
-                b.parse::<u32>().map_err(|_| "invalid cron range")?,
-            )
+            let start = a.parse::<u32>().map_err(|_| "invalid cron range")?;
+            let end = b.parse::<u32>().map_err(|_| "invalid cron range")?;
+            if start > end || start < min || end > max {
+                return Err("cron range out of bounds".into());
+            }
+            (start, end)
         } else {
             let n = range.parse::<u32>().map_err(|_| "invalid cron value")?;
+            if n < min || n > max {
+                return Err("cron value out of bounds".into());
+            }
             (n, n)
         };
-        Ok(matched || (value >= start && value <= end && (value - start) % step == 0))
-    })
+        if value >= start && value <= end && (value - start).is_multiple_of(step) {
+            matched = true;
+        }
+    }
+    Ok(matched)
 }
 
 #[cfg(test)]
@@ -122,5 +152,18 @@ mod tests {
         assert!(cron_matches("30 15 10 * * *", at).unwrap());
         assert!(!cron_matches("0 15 10 * * *", at).unwrap());
         assert!(cron_matches("*/5 10 * * *", at).unwrap());
+    }
+
+    #[test]
+    fn validates_all_fields_and_calendar_bounds() {
+        assert!(validate_cron("0 9 * * 1-5").is_ok());
+        assert!(validate_cron("0 0 * * 7").is_ok());
+        assert!(validate_cron("99 * * * *").is_err());
+        assert!(validate_cron("0 25 * * *").is_err());
+        assert!(validate_cron("0 0 0 * *").is_err());
+        assert!(validate_cron("0 0 32 * *").is_err());
+        assert!(validate_cron("0 0 * 13 *").is_err());
+        assert!(validate_cron("0 bad * * *").is_err());
+        assert!(cron_matches("59 invalid * * *", Utc::now()).is_err());
     }
 }

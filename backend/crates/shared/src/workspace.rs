@@ -81,6 +81,12 @@ pub fn list_files(task_id: Uuid) -> io::Result<Vec<(String, u64)>> {
     Ok(files)
 }
 
+pub fn file_sha256_and_size(task_id: Uuid, relative: &str) -> io::Result<(String, u64)> {
+    let path = resolve_file(task_id, relative, false)?;
+    let bytes = fs::read(&path)?;
+    Ok((crate::secrets::sha256_hex(&bytes), bytes.len() as u64))
+}
+
 fn walk(base: &Path, directory: &Path, files: &mut Vec<(String, u64)>) -> io::Result<()> {
     for entry in fs::read_dir(directory)? {
         let entry = entry?;

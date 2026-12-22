@@ -75,8 +75,50 @@ pub struct Task {
     pub output_result: Option<Value>,
     pub feedback: Option<String>,
     pub status: String,
+    #[serde(skip_serializing)]
+    pub worker_id: Option<String>,
+    #[serde(skip_serializing)]
+    pub claim_token: Option<Uuid>,
+    #[serde(skip_serializing)]
+    pub lease_expires_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing)]
+    pub heartbeat_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing)]
+    pub attempt_count: i32,
+    pub approved_proposal_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct ActionProposal {
+    pub id: Uuid,
+    pub task_id: Uuid,
+    pub proposal_version: i32,
+    pub tool_name: String,
+    pub arguments_snapshot: Value,
+    pub artifact_refs: Value,
+    pub target_label: String,
+    pub summary: String,
+    pub status: String,
+    pub decided_by: Option<Uuid>,
+    pub decided_at: Option<DateTime<Utc>>,
+    pub decision_feedback: Option<String>,
+    #[serde(skip_serializing)]
+    pub execution_claim_token: Option<Uuid>,
+    pub execution_started_at: Option<DateTime<Utc>>,
+    pub execution_completed_at: Option<DateTime<Utc>>,
+    pub execution_result: Option<Value>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingActionSummary {
+    pub proposal_id: Uuid,
+    pub version: i32,
+    pub tool: String,
+    pub target_label: String,
+    pub summary: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
@@ -166,7 +208,7 @@ pub struct PatchAgent {
     pub system_prompt: Option<String>,
     pub primary_provider_id: Option<Uuid>,
     pub fallback_provider_id: Option<Option<Uuid>>,
-    #[serde(default,deserialize_with="nullable_agent")]
+    #[serde(default, deserialize_with = "nullable_agent")]
     pub next_agent_id: Option<Option<Uuid>>,
     pub allowed_tools: Option<Value>,
     pub schedule_cron: Option<Option<String>>,
@@ -208,6 +250,8 @@ pub struct CommandRequest {
 pub struct TaskActionRequest {
     pub action: String,
     pub feedback: Option<String>,
+    #[serde(default)]
+    pub proposal_id: Option<Uuid>,
 }
 
 #[derive(Debug, Serialize)]
@@ -256,6 +300,46 @@ fn empty_object() -> Value {
     Value::Object(serde_json::Map::new())
 }
 
-fn nullable_agent<'de,D:serde::Deserializer<'de>>(d:D)->Result<Option<Option<Uuid>>,D::Error>{
+fn nullable_agent<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<Uuid>>, D::Error> {
     Option::<Uuid>::deserialize(d).map(Some)
+}
+
+/// Remove only NUL bytes that PostgreSQL UTF-8 text columns reject while preserving all valid Unicode,
+/// including Indonesian diacritics, Arabic script, emoji, and newlines.
+pub fn sanitize_pg_text(input: &str) -> String {
+    if !input.contains('\0') {
+        return input.to_owned();
+    }
+    input.chars().filter(|&ch| ch != '\0').collect()
+}
+
+/// Truncate safely on Unicode scalar value boundaries without dropping valid multibyte characters.
+pub fn truncate_utf8_chars(input: &str, max_chars: usize) -> String {
+    let sanitized = sanitize_pg_text(input);
+    let mut chars = sanitized.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{prefix}…")
+    } else {
+        prefix
+    }
+}
+
+/// Recursively sort JSON object keys for semantic comparison.
+pub fn canonicalize_json(value: &Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.iter().map(canonicalize_json).collect()),
+        Value::Object(map) => {
+            let mut entries: Vec<_> = map.iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(b.0));
+            let mut out = serde_json::Map::new();
+            for (k, v) in entries {
+                out.insert(k.clone(), canonicalize_json(v));
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    }
 }

@@ -283,7 +283,10 @@ pub fn effective_api_key(provider: &LlmProviderConfig) -> Option<String> {
         .filter(|key| !key.trim().is_empty())
         .and_then(|key| match crate::secrets::decrypt(key) {
             Ok(value) => Some(value),
-            Err(error) => { tracing::error!(%error, "provider key decryption failed"); None }
+            Err(error) => {
+                tracing::error!(%error, "provider key decryption failed");
+                None
+            }
         })
         .or_else(|| {
             provider
@@ -589,7 +592,7 @@ mod tests {
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut request = [0u8; 512];
-            stream.read(&mut request).await.unwrap();
+            let _ = stream.read(&mut request).await.unwrap();
             let body = "x".repeat(350);
             let response = format!(
                 "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
