@@ -1,6 +1,5 @@
 use chrono::{TimeZone, Utc};
 use serde_json::{json, Value};
-use shared::db;
 use sqlx::PgPool;
 use std::{
     env,
@@ -10,44 +9,35 @@ use std::{
     },
     time::Duration,
 };
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    sync::{Mutex as AsyncMutex, OnceCell},
-};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
 use worker::{
     claim_next_task_at, enqueue_scheduled_at, execute_claimed_task, fail_task_fenced,
     renew_heartbeat_at, StaleClaimError, WorkerConfig,
 };
 
-static INIT: OnceCell<()> = OnceCell::const_new();
-static QUEUE_TEST_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
+#[path = "../../shared/tests/support/mod.rs"]
+mod support;
 
-fn test_db_url() -> Option<String> {
-    env::var("TEST_DATABASE_URL")
-        .or_else(|_| env::var("DATABASE_URL"))
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-}
-
-async fn setup_pool() -> Option<PgPool> {
-    let url = test_db_url()?;
-    env::set_var(
-        "SECRET_ENCRYPTION_KEY",
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    );
-    let pool = db::connect(&url).await.expect("connect test postgres");
-    INIT.get_or_init(|| async {
-        sqlx::migrate!("../core-api/migrations")
-            .run(&pool)
-            .await
-            .expect("run migrations");
-    })
-    .await;
-    Some(pool)
+async fn setup_pool() -> PgPool {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        env::set_var(
+            "SECRET_ENCRYPTION_KEY",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        );
+    });
+    support::isolated_pool().await
 }
 
 async fn start_mock_http_server<F>(handler: F) -> String
+where
+    F: Fn(String, usize) -> (u16, String) + Send + Sync + 'static,
+{
+    mock_with_delay(handler, Duration::ZERO).await
+}
+
+async fn mock_with_delay<F>(handler: F, delay: Duration) -> String
 where
     F: Fn(String, usize) -> (u16, String) + Send + Sync + 'static,
 {
@@ -99,6 +89,10 @@ where
                     None => String::new(),
                 };
                 let (status, resp_body) = h(body_str, idx);
+                // Yield to the heartbeat and the competing worker on the single-thread runtime.
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
                 let reason = if status == 200 { "OK" } else { "ERR" };
                 let resp = format!(
                     "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
@@ -111,21 +105,9 @@ where
     format!("http://{addr}")
 }
 
-async fn reset_worker_db(pool: &PgPool) {
-    sqlx::query("TRUNCATE tasks, agents, divisions, llm_providers CASCADE")
-        .execute(pool)
-        .await
-        .unwrap();
-}
-
 #[tokio::test]
 async fn t01_worker_holds_external_webhook_until_approved_and_executes_once() {
-    let _guard = QUEUE_TEST_LOCK.lock().await;
-    let Some(pool) = setup_pool().await else {
-        eprintln!("skipping worker integration test: TEST_DATABASE_URL/DATABASE_URL unset");
-        return;
-    };
-    reset_worker_db(&pool).await;
+    let pool = setup_pool().await;
     let hook_hits = Arc::new(AtomicUsize::new(0));
     let hook_bodies = Arc::new(Mutex::new(Vec::<String>::new()));
     let hook_hits_c = hook_hits.clone();
@@ -285,26 +267,23 @@ async fn t01_worker_holds_external_webhook_until_approved_and_executes_once() {
 
 #[tokio::test]
 async fn t02_heartbeat_maintains_single_owner_and_recovers_safely_on_crash() {
-    let _guard = QUEUE_TEST_LOCK.lock().await;
-    let Some(pool) = setup_pool().await else {
-        return;
-    };
-    reset_worker_db(&pool).await;
+    let pool = setup_pool().await;
     let llm_hits = Arc::new(AtomicUsize::new(0));
     let llm_hits_c = llm_hits.clone();
-    let llm_base = start_mock_http_server(move |_, _| {
-        let count = llm_hits_c.fetch_add(1, Ordering::SeqCst) + 1;
-        // Slow enough to span >2 lease periods in sub-test 1
-        std::thread::sleep(Duration::from_millis(650));
-        (
-            200,
-            json!({
-                "choices": [{"message": {"content": format!("ok-{count}")}}],
-                "usage": {"prompt_tokens": 5, "completion_tokens": 3}
-            })
-            .to_string(),
-        )
-    })
+    let llm_base = mock_with_delay(
+        move |_, _| {
+            let count = llm_hits_c.fetch_add(1, Ordering::SeqCst) + 1;
+            (
+                200,
+                json!({
+                    "choices": [{"message": {"content": format!("ok-{count}")}}],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 3}
+                })
+                .to_string(),
+            )
+        },
+        Duration::from_millis(650),
+    )
     .await;
 
     let tag = Uuid::new_v4().to_string();
@@ -355,10 +334,26 @@ async fn t02_heartbeat_maintains_single_owner_and_recovers_safely_on_crash() {
         .unwrap()
         .unwrap();
 
+    assert_eq!(claimed.id, task_id);
+    let token = claimed.claim_token.unwrap();
+    let first_heartbeat = claimed.heartbeat_at.unwrap();
     let pool_clone = pool.clone();
     let w2_id = format!("w2-{tag}");
     let probe = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(320)).await;
+        let live: bool = sqlx::query_scalar(
+            "SELECT status='running' AND claim_token=$2 AND heartbeat_at > $3 FROM tasks WHERE id=$1"
+         )
+        .bind(task_id)
+        .bind(token)
+        .bind(first_heartbeat)
+        .fetch_one(&pool_clone)
+        .await
+        .unwrap();
+        assert!(
+            live,
+            "original claim must have a fresh heartbeat during the slow request"
+        );
         let second_claim =
             claim_next_task_at(&pool_clone, &w2_id, Duration::from_millis(250), Utc::now())
                 .await
@@ -379,6 +374,23 @@ async fn t02_heartbeat_maintains_single_owner_and_recovers_safely_on_crash() {
         .await
         .unwrap();
     assert_eq!(usage_count, 1);
+    let cost: f64 = sqlx::query_scalar(
+        "SELECT estimated_cost_usd FROM api_usage WHERE task_id=$1 AND claim_token=$2",
+    )
+    .bind(task_id)
+    .bind(token)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!((cost - 0.00011).abs() < 1e-12);
+    let completions: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM task_logs WHERE task_id=$1 AND message='Task completed; awaiting approval'",
+    )
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(completions, 1);
 
     // Part 2: Expired lease recovery & stale worker fencing + uncertain external action stop
     let task_crash_id: Uuid = sqlx::query_scalar(
@@ -495,11 +507,7 @@ async fn t02_heartbeat_maintains_single_owner_and_recovers_safely_on_crash() {
 
 #[tokio::test]
 async fn t04_unicode_and_scheduler_respects_active_division() {
-    let _guard = QUEUE_TEST_LOCK.lock().await;
-    let Some(pool) = setup_pool().await else {
-        return;
-    };
-    reset_worker_db(&pool).await;
+    let pool = setup_pool().await;
     let expected_text = "Ringkasan laporan 🇮🇩\nمرحبا بالعالم\nBaris baru 🚀🎉";
     let llm_base = start_mock_http_server(move |_, _| {
         (

@@ -1,41 +1,26 @@
 use axum::http::{HeaderValue, StatusCode};
 use reqwest::Client;
 use serde_json::{json, Value};
-use shared::db;
 use sqlx::{PgPool, Row};
 use std::env;
-use tokio::sync::OnceCell;
 use uuid::Uuid;
 
-static INIT: OnceCell<()> = OnceCell::const_new();
+#[path = "../../shared/tests/support/mod.rs"]
+mod support;
 
-fn test_db_url() -> Option<String> {
-    env::var("TEST_DATABASE_URL")
-        .or_else(|_| env::var("DATABASE_URL"))
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-}
-
-async fn setup_app() -> Option<(PgPool, String, Client)> {
-    let url = test_db_url()?;
-    env::set_var(
-        "SECRET_ENCRYPTION_KEY",
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    );
-    env::set_var("API_TOKEN", "test-setup-token-with-at-least-32-characters");
-
-    let pool = db::connect(&url).await.expect("connect test postgres");
-    INIT.get_or_init(|| async {
-        sqlx::migrate!("./migrations")
-            .run(&pool)
-            .await
-            .expect("run migrations");
-        shared::secrets::encrypt_existing_keys(&pool)
-            .await
-            .expect("verify encryption");
-    })
-    .await;
-
+async fn setup_app() -> (PgPool, String, Client) {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        env::set_var(
+            "SECRET_ENCRYPTION_KEY",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        );
+        env::set_var("API_TOKEN", "test-setup-token-with-at-least-32-characters");
+    });
+    let pool = support::isolated_pool().await;
+    shared::secrets::encrypt_existing_keys(&pool)
+        .await
+        .expect("verify encryption");
     let app = core_api::router(
         pool.clone(),
         HeaderValue::from_static("http://localhost:5173"),
@@ -48,7 +33,7 @@ async fn setup_app() -> Option<(PgPool, String, Client)> {
         axum::serve(listener, app).await.unwrap();
     });
 
-    Some((pool, format!("http://{addr}/api/v1"), Client::new()))
+    (pool, format!("http://{addr}/api/v1"), Client::new())
 }
 
 async fn ensure_user_token(
@@ -162,10 +147,7 @@ async fn seed_division_and_agent(
 
 #[tokio::test]
 async fn t03_idempotency_parallel_conflict_invalid_legacy_and_two_divisions() {
-    let Some((pool, base, client)) = setup_app().await else {
-        eprintln!("skipping core-api integration test: TEST_DATABASE_URL/DATABASE_URL unset");
-        return;
-    };
+    let (pool, base, client) = setup_app().await;
     let tag = Uuid::new_v4().to_string();
     let (_, member_token) = ensure_user_token(
         &pool,
@@ -338,9 +320,7 @@ async fn t03_idempotency_parallel_conflict_invalid_legacy_and_two_divisions() {
 
 #[tokio::test]
 async fn t01_proposal_approval_concurrency_revise_reject_and_chaining() {
-    let Some((pool, base, client)) = setup_app().await else {
-        return;
-    };
+    let (pool, base, client) = setup_app().await;
     let tag = Uuid::new_v4().to_string();
     let (_, member_token) = ensure_user_token(
         &pool,
@@ -384,6 +364,17 @@ async fn t01_proposal_approval_concurrency_revise_reject_and_chaining() {
     .fetch_one(&pool)
     .await
     .unwrap();
+
+    let mutation =
+        sqlx::query("UPDATE action_proposals SET arguments_snapshot = '{}'::jsonb WHERE id=$1")
+            .bind(proposal_v1)
+            .execute(&pool)
+            .await
+            .expect_err("a pending proposal must reject snapshot changes");
+    assert_eq!(
+        mutation.as_database_error().unwrap().code().as_deref(),
+        Some("23514")
+    );
 
     // Missing proposal_id -> 409 STALE_PROPOSAL
     let missing_pid = client
@@ -588,9 +579,7 @@ async fn t01_proposal_approval_concurrency_revise_reject_and_chaining() {
 
 #[tokio::test]
 async fn p1_rbac_settings_encryption_and_agent_validation() {
-    let Some((pool, base, client)) = setup_app().await else {
-        return;
-    };
+    let (pool, base, client) = setup_app().await;
     let tag = Uuid::new_v4().to_string();
     let (_, admin_token) =
         ensure_user_token(&pool, &base, &client, "seed-admin@example.test", "admin").await;
