@@ -1,0 +1,106 @@
+# Isolated Automated Testing Compose stack
+#
+# Usage:
+#   docker compose -p automation_test -f docker/docker-compose.test.yml up -d --wait
+#   docker compose -p automation_test -f docker/docker-compose.test.yml down -v
+#
+# Guarantees:
+# - Uses dedicated *_test database name and separate test volumes.
+# - Binds only to 127.0.0.1 on non-default ports so dev services are untouched.
+# - Zero paid provider keys or production credentials required.
+
+services:
+  postgres_test:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${TEST_POSTGRES_USER:-ci}
+      POSTGRES_PASSWORD: ${TEST_POSTGRES_PASSWORD:-ci_only_local}
+      POSTGRES_DB: ${TEST_POSTGRES_DB:-automation_test}
+    ports:
+      - "127.0.0.1:${TEST_POSTGRES_PORT:-55432}:5432"
+    tmpfs:
+      - /var/lib/postgresql/data:size=512m
+    networks:
+      - test_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
+    security_opt:
+      - no-new-privileges:true
+
+  core-api:
+    image: ${TEST_CORE_API_IMAGE:-automation-core-api:test}
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.backend
+      target: core-api
+    depends_on:
+      postgres_test:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${TEST_POSTGRES_USER:-ci}:${TEST_POSTGRES_PASSWORD:-ci_only_local}@postgres_test:5432/${TEST_POSTGRES_DB:-automation_test}
+      PORT: "3001"
+      RUST_LOG: core_api=info,tower_http=info
+      WORKSPACES_DIR: /app/backend/workspaces
+    ports:
+      - "127.0.0.1:${TEST_API_PORT:-13001}:3001"
+    volumes:
+      - test_workspaces:/app/backend/workspaces:ro
+    networks:
+      - test_net
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3001/api/v1/health | grep -q '\"db\":\"connected\"'"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 10s
+
+  worker:
+    image: ${TEST_WORKER_IMAGE:-automation-worker:test}
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.backend
+      target: worker
+    depends_on:
+      postgres_test:
+        condition: service_healthy
+      core-api:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${TEST_POSTGRES_USER:-ci}:${TEST_POSTGRES_PASSWORD:-ci_only_local}@postgres_test:5432/${TEST_POSTGRES_DB:-automation_test}
+      RUST_LOG: worker=info,shared=info
+      WORKSPACES_DIR: /app/backend/workspaces
+    volumes:
+      - test_workspaces:/app/backend/workspaces:rw
+    networks:
+      - test_net
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/worker-healthcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+networks:
+  test_net:
+    driver: bridge
+
+volumes:
+  test_workspaces:

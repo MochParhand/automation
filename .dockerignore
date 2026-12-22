@@ -1,0 +1,38 @@
+# Version control & metadata
+.git
+.gitignore
+.github
+
+# Secrets & environment files (never bake into images)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+client_secret*.json
+
+# Build outputs & runtime artifacts
+backend/target
+backend/workspaces
+workspaces
+frontend/node_modules
+frontend/dist
+frontend/dev-dist
+frontend/.vite
+
+# Documentation & tests (not needed inside runtime images)
+docs
+tests
+README.md
+prd.md
+AGENTS.md
+GEMINI.md
+*.md
+
+# OS / editor / logs
+.DS_Store
+Thumbs.db
+*.log
+*.tsbuildinfo
+.git-work

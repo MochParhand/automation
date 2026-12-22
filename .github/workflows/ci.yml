@@ -1,7 +1,13 @@
 name: Automation CI
+
 on:
   push:
-    branches: [main, setup/ai-sprint-1, 'sprint*/**']
+    branches:
+      - main
+      - setup/ai-sprint-1
+      - setup/ai-sprint-2
+      - integration/sprint-2
+      - 'sprint*/**'
   pull_request:
   workflow_dispatch:
 
@@ -13,26 +19,102 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  frontend:
+  detect-runners:
+    name: Detect Optional Sprint 2 Runners
     runs-on: ubuntu-latest
-    timeout-minutes: 12
-    defaults:
-      run:
-        working-directory: frontend
+    timeout-minutes: 5
+    outputs:
+      has_fe_test: ${{ steps.detect.outputs.has_fe_test }}
+      has_qa_runner: ${{ steps.detect.outputs.has_qa_runner }}
+      require_runners: ${{ steps.detect.outputs.require_runners }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - id: detect
+        shell: bash
+        run: |
+          has_fe_test=false
+          if jq -e '(.scripts.test // "") | length > 0' frontend/package.json >/dev/null 2>&1; then
+            has_fe_test=true
+          fi
+
+          has_qa_runner=false
+          if [[ -f tests/sprint2/run.py ]]; then
+            has_qa_runner=true
+          fi
+
+          require_runners=false
+          target_ref="${GITHUB_BASE_REF:-${GITHUB_REF_NAME}}"
+          if [[ "${target_ref}" == "main" || "${target_ref}" == integration/* ]]; then
+            require_runners=true
+          fi
+
+          echo "has_fe_test=${has_fe_test}" >> "$GITHUB_OUTPUT"
+          echo "has_qa_runner=${has_qa_runner}" >> "$GITHUB_OUTPUT"
+          echo "require_runners=${require_runners}" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Sprint 2 Runner Availability"
+            echo "- Frontend automated test runner (\`frontend/package.json#scripts.test\`): \`${has_fe_test}\`"
+            echo "- QA regression runner (\`tests/sprint2/run.py\`): \`${has_qa_runner}\`"
+            echo "- Strict integration requirement (\`main\` / \`integration/*\`): \`${require_runners}\`"
+            if [[ "${has_fe_test}" != "true" ]]; then
+              echo "- **frontend-test**: UNVERIFIED (skipped — runner not present on this branch yet)"
+            fi
+            if [[ "${has_qa_runner}" != "true" ]]; then
+              echo "- **qa-regression**: UNVERIFIED (skipped — runner not present on this branch yet)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  rust-fmt:
+    name: Rust Formatting
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
         with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - run: npm ci --no-audit --no-fund
-      - run: npm run build
-      - run: test -s dist/index.html
+          persist-credentials: false
+      - name: Ensure stable rustfmt
+        run: |
+          rustup default stable
+          rustup component add rustfmt
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+  rust-clippy:
+    name: Rust Clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Ensure stable clippy
+        run: |
+          rustup default stable
+          rustup component add clippy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            backend/target/
+          key: ${{ runner.os }}-cargo-clippy-${{ hashFiles('backend/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-clippy-
+      - name: Run Clippy on workspace
+        run: cargo clippy --workspace --locked
 
   backend:
+    name: Backend Compile, Unit Tests & PostgreSQL 16 Integration
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -58,14 +140,198 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup default stable
-      - run: cargo test --workspace --locked
-      - run: cargo build --workspace --locked
-      - name: Check API and database after migrations
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            backend/target/
+          key: ${{ runner.os }}-cargo-backend-${{ hashFiles('backend/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-backend-
+      - name: Compile workspace (check)
+        run: cargo check --workspace --locked
+      - name: Run backend unit tests
+        run: cargo test --workspace --locked
+      - name: Build workspace binaries
+        run: cargo build --workspace --locked
+      - name: Run PostgreSQL 16 migration & Core API health check
         shell: bash
         run: |
           ./target/debug/core-api &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
-          curl -fsS --retry 12 --retry-delay 2 --retry-connrefused --max-time 4 \
+          curl -fsS --retry 15 --retry-delay 2 --retry-connrefused --max-time 4 \
             http://127.0.0.1:3001/api/v1/health |
             jq -e '.status == "ok" and .db == "connected"'
+          curl -fsS --max-time 4 http://127.0.0.1:3001/api/v1/divisions | jq -e 'type == "array"'
+          curl -fsS --max-time 4 http://127.0.0.1:3001/api/v1/tools | jq -e 'length > 0'
+
+  frontend:
+    name: Frontend Install, TypeScript & Production Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install locked dependencies
+        run: npm ci --no-audit --no-fund
+      - name: TypeScript typecheck
+        run: npx tsc -b --noEmit
+      - name: Build production bundle
+        run: npm run build
+      - name: Verify build artifact
+        run: test -s dist/index.html
+
+  frontend-test:
+    name: Frontend Automated Tests
+    needs: [detect-runners]
+    if: needs.detect-runners.outputs.has_fe_test == 'true' || needs.detect-runners.outputs.require_runners == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Verify frontend test script exists
+        run: jq -e '(.scripts.test // "") | length > 0' package.json >/dev/null
+      - name: Install locked dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Run non-interactive frontend tests
+        env:
+          CI: 'true'
+        run: npm test
+
+  qa-regression:
+    name: QA Regression Runner
+    needs: [detect-runners]
+    if: needs.detect-runners.outputs.has_qa_runner == 'true' || needs.detect-runners.outputs.require_runners == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci_only
+          POSTGRES_DB: automation_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d automation_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://ci:ci_only@127.0.0.1:5432/automation_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify QA runner exists
+        run: test -f tests/sprint2/run.py
+      - run: rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            backend/target/
+          key: ${{ runner.os }}-cargo-qa-${{ hashFiles('backend/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-qa-
+      - name: Build backend binaries for QA runner
+        working-directory: backend
+        run: cargo build --workspace --locked
+      - name: Run Sprint 2 QA suite against isolated test DB
+        run: python3 tests/sprint2/run.py
+
+  docker:
+    name: Docker Compose Validation, Image Build & Stack Smoke Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - name: Validate development & test Compose configurations
+        run: |
+          docker compose -f docker-compose.yml config --quiet
+          docker compose -f docker/docker-compose.test.yml config --quiet
+      - name: Validate production Compose fail-fast & schema
+        shell: bash
+        run: |
+          if docker compose -f docker/docker-compose.prod.yml config --quiet 2>/dev/null; then
+            echo "ERROR: production compose unexpectedly accepted unset secrets" >&2
+            exit 1
+          fi
+          APP_IMAGE_TAG=ci-validate \
+          POSTGRES_USER=ci_user \
+          POSTGRES_PASSWORD=ci_placeholder_not_real \
+          POSTGRES_DB=automation_validate \
+          docker compose -f docker/docker-compose.prod.yml config --quiet
+      - name: Build core-api image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.backend
+          target: core-api
+          load: true
+          tags: automation-core-api:ci
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,scope=backend,mode=max
+      - name: Build worker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.backend
+          target: worker
+          load: true
+          tags: automation-worker:ci
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,scope=backend,mode=max
+      - name: Build frontend image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.frontend
+          load: true
+          tags: automation-frontend:ci
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,scope=frontend,mode=max
+      - name: Verify non-root users and worker FFmpeg availability
+        shell: bash
+        run: |
+          test "$(docker run --rm --entrypoint id automation-core-api:ci -u)" != "0"
+          test "$(docker run --rm --entrypoint id automation-worker:ci -u)" != "0"
+          test "$(docker run --rm --entrypoint id automation-frontend:ci -u)" != "0"
+          docker run --rm --entrypoint ffmpeg automation-worker:ci -version | head -n 1
+          docker run --rm --entrypoint ffprobe automation-worker:ci -version | head -n 1
+      - name: Smoke test isolated Compose stack & Core API health
+        shell: bash
+        env:
+          TEST_CORE_API_IMAGE: automation-core-api:ci
+          TEST_WORKER_IMAGE: automation-worker:ci
+        run: |
+          trap 'docker compose -p ci_smoke -f docker/docker-compose.test.yml down -v --remove-orphans || true' EXIT
+          docker compose -p ci_smoke -f docker/docker-compose.test.yml up -d --no-build --wait
+          docker compose -p ci_smoke -f docker/docker-compose.test.yml ps
+          curl -fsS http://127.0.0.1:13001/api/v1/health | jq -e '.status == "ok" and .db == "connected"'
