@@ -25,7 +25,13 @@ pub(super) async fn get_settings(State(state): State<AppState>) -> ApiResult<Set
         let key: String = row.try_get("key")?;
         let value: String = row.try_get("value")?;
         match key.as_str() {
-            "telegram_bot_token" => token = Some(value),
+            "telegram_bot_token" => match shared::secrets::decrypt(&value) {
+                Ok(plain) if !plain.trim().is_empty() => token = Some(plain),
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::error!(%error, "telegram_bot_token decryption failed");
+                }
+            },
             "telegram_chat_id" => chat_id = Some(value),
             "notify_webhook_url" => webhook = Some(value),
             _ => {}
@@ -101,9 +107,19 @@ pub(super) async fn put_settings(
         {
             continue;
         }
+        if key == "telegram_bot_token" && value.as_deref().is_some_and(str::is_empty) {
+            return Err(ApiError::bad(
+                "telegram_bot_token cannot be empty; send null to clear it",
+            ));
+        }
         if let Some(value) = value.filter(|v| !v.is_empty()) {
+            let stored = if key == "telegram_bot_token" {
+                shared::secrets::encrypt(&value).map_err(ApiError::internal)?
+            } else {
+                value
+            };
             sqlx::query("INSERT INTO settings (key,value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()")
-                .bind(key).bind(value).execute(&mut *tx).await?;
+                .bind(key).bind(stored).execute(&mut *tx).await?;
         } else {
             sqlx::query("DELETE FROM settings WHERE key=$1")
                 .bind(key)

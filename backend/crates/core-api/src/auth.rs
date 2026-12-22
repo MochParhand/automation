@@ -69,11 +69,11 @@ pub struct AuthResponse {
 }
 
 fn unauthorized(message: impl Into<String>) -> ApiError {
-    ApiError(StatusCode::UNAUTHORIZED, message.into())
+    ApiError::with_code(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", message)
 }
 
 fn forbidden(message: impl Into<String>) -> ApiError {
-    ApiError(StatusCode::FORBIDDEN, message.into())
+    ApiError::with_code(StatusCode::FORBIDDEN, "FORBIDDEN", message)
 }
 
 fn normalize_email(email: &str) -> Result<String, ApiError> {
@@ -101,8 +101,13 @@ fn validate_role(role: &str) -> Result<String, ApiError> {
 fn hash_password(password: &str) -> Result<(Vec<u8>, Vec<u8>), ApiError> {
     let rng = SystemRandom::new();
     let mut salt = [0u8; SALT_LEN];
-    rng.fill(&mut salt)
-        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "rng error".into()))?;
+    rng.fill(&mut salt).map_err(|_| {
+        ApiError::with_code(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+            "rng error",
+        )
+    })?;
     let mut out = [0u8; HASH_LEN];
     let iters = NonZeroU32::new(PBKDF2_ITERS).expect("non-zero");
     pbkdf2::derive(
@@ -157,8 +162,13 @@ fn extract_bearer(req: &Request) -> Option<String> {
 async fn create_session(pool: &PgPool, user_id: Uuid) -> Result<String, ApiError> {
     let rng = SystemRandom::new();
     let mut raw = [0u8; TOKEN_BYTES];
-    rng.fill(&mut raw)
-        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "rng error".into()))?;
+    rng.fill(&mut raw).map_err(|_| {
+        ApiError::with_code(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+            "rng error",
+        )
+    })?;
     let token = hex_encode(&raw);
     let token_digest = sha256(token.as_bytes());
     sqlx::query(
@@ -177,7 +187,10 @@ pub async fn validate_setup(pool: &PgPool) -> anyhow::Result<()> {
         .await?;
     if count == 0 {
         let token = env::var("API_TOKEN")?;
-        anyhow::ensure!(token.len()>=32 && !token.starts_with("replace-with-"),"Generate API_TOKEN for initial setup");
+        anyhow::ensure!(
+            token.len() >= 32 && !token.starts_with("replace-with-"),
+            "Generate API_TOKEN for initial setup"
+        );
         tracing::warn!(
             "No users configured yet; complete initial setup at POST /api/v1/auth/setup"
         );
@@ -196,9 +209,17 @@ pub async fn setup(
     State(state): State<AppState>,
     Json(body): Json<SetupBody>,
 ) -> ApiResult<AuthResponse> {
-    if env::var("API_TOKEN").ok().as_deref()!=Some(body.token.as_str()){return Err(forbidden("Token penyiapan salah"))}
-    let mut tx=state.pool.begin().await?;
-    sqlx::query("LOCK TABLE app_users IN EXCLUSIVE MODE").execute(&mut *tx).await?;
+    let expected = env::var("API_TOKEN").unwrap_or_default();
+    if expected.len() < 32
+        || expected.starts_with("replace-with-")
+        || !shared::secrets::constant_time_eq(&expected, &body.token)
+    {
+        return Err(forbidden("Token penyiapan salah"));
+    }
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("LOCK TABLE app_users IN EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await?;
 
     let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM app_users")
         .fetch_one(&mut *tx)
@@ -225,7 +246,7 @@ pub async fn setup(
 
     tx.commit().await?;
     let token = create_session(&state.pool, user.id).await?;
-    super::operations::log(&state.pool,&user.email,"Masuk","Sesi",200).await;
+    super::operations::log(&state.pool, &user.email, "Masuk", "Sesi", 200).await;
     Ok(Json(AuthResponse { token, user }))
 }
 
@@ -266,7 +287,7 @@ pub async fn login(
         active: row.active,
     };
     let token = create_session(&state.pool, user.id).await?;
-    super::operations::log(&state.pool,&user.email,"Masuk","Sesi",200).await;
+    super::operations::log(&state.pool, &user.email, "Masuk", "Sesi", 200).await;
     Ok(Json(AuthResponse { token, user }))
 }
 
@@ -339,9 +360,19 @@ pub async fn update(
         return Err(forbidden("Hanya admin yang dapat mengubah pengguna"));
     }
 
-    let mut tx=state.pool.begin().await?;
-    sqlx::query("LOCK TABLE app_users IN EXCLUSIVE MODE").execute(&mut *tx).await?;
-    if !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM app_users WHERE id=$1 AND active AND role='admin')").bind(session.user.id).fetch_one(&mut *tx).await?{return Err(forbidden("Akses ditolak"))}
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("LOCK TABLE app_users IN EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await?;
+    if !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM app_users WHERE id=$1 AND active AND role='admin')",
+    )
+    .bind(session.user.id)
+    .fetch_one(&mut *tx)
+    .await?
+    {
+        return Err(forbidden("Akses ditolak"));
+    }
     let current = sqlx::query_as::<_, AuthUser>(
         "SELECT id, email, role, active FROM app_users WHERE id = $1",
     )
@@ -407,10 +438,23 @@ pub async fn update(
 }
 
 fn check_rbac(role: &str, method: &Method, path: &str) -> Result<(), ApiError> {
-    let path=path.strip_prefix("/api/v1").unwrap_or(path);
-    let read=method==Method::GET && (matches!(path,"/health"|"/auth/me"|"/agents"|"/divisions"|"/usage/summary"|"/tools")||path.starts_with("/divisions/")||path.starts_with("/tasks/"));
-    let task=method==Method::POST && role=="member" && (path.ends_with("/commands")||path.ends_with("/action"));
-    if role!="admin" && !read && !task && path!="/auth/logout"{return Err(forbidden("Akses ditolak"))}
+    let path = path.strip_prefix("/api/v1").unwrap_or(path);
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let read = method == Method::GET
+        && (matches!(
+            path,
+            "/health" | "/auth/me" | "/agents" | "/divisions" | "/usage/summary" | "/tools"
+        ) || path.starts_with("/divisions/")
+            || path.starts_with("/tasks/"));
+    let task = method == Method::POST
+        && role == "member"
+        && matches!(
+            segments.as_slice(),
+            ["divisions", id, "commands"] | ["tasks", id, "action"] if Uuid::parse_str(id).is_ok()
+        );
+    if role != "admin" && !read && !task && path != "/auth/logout" {
+        return Err(forbidden("Akses ditolak"));
+    }
     Ok(())
 }
 
@@ -437,16 +481,23 @@ pub async fn authorize(
 
     check_rbac(&user.role, request.method(), &path)?;
 
-    let actor=user.email.clone();
-    let method=request.method().clone();
+    let actor = user.email.clone();
+    let method = request.method().clone();
     request.extensions_mut().insert(SessionInfo {
         user,
         token_digest: Some(token_digest),
     });
 
-    let response=next.run(request).await;
-    if method!=Method::GET && method!=Method::HEAD {
-        super::operations::log(&state.pool,&actor,method.as_str(),&path,response.status().as_u16()).await;
+    let response = next.run(request).await;
+    if method != Method::GET && method != Method::HEAD {
+        super::operations::log(
+            &state.pool,
+            &actor,
+            method.as_str(),
+            &path,
+            response.status().as_u16(),
+        )
+        .await;
     }
     Ok(response)
 }

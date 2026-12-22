@@ -31,7 +31,9 @@ pub(super) async fn check_budget<'a>(
         .fetch_one(db)
         .await?;
     if !available {
-        return Err(ApiError::conflict(
+        return Err(ApiError::with_code(
+            StatusCode::CONFLICT,
+            "BUDGET_EXCEEDED",
             "Anggaran bulanan divisi habis. Hubungi Admin.",
         ));
     }
