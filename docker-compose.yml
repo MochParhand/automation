@@ -1,68 +1,167 @@
+# Development Docker Compose stack for AI Command Center (MochParhand/automation)
+#
+# Security defaults for local development:
+# - All host port bindings are restricted to 127.0.0.1 (loopback only).
+# - Existing `postgres_data` volume name is preserved to protect user data.
+# - `workspaces_data` is shared between `worker` (rw) and `core-api` (ro).
+# - Local fallback values for API_TOKEN / SECRET_ENCRYPTION_KEY are strictly for
+#   loopback development when `.env` is absent; override them in `.env`.
+# - For production, use `docker/docker-compose.prod.yml` with explicit secrets.
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
-      POSTGRES_USER: automation
-      POSTGRES_PASSWORD: automation
-      POSTGRES_DB: automation
+      POSTGRES_USER: ${POSTGRES_USER:-automation}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-automation}
+      POSTGRES_DB: ${POSTGRES_DB:-automation}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    networks:
+      - backend_net
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U automation -d automation"]
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 5s
       timeout: 3s
       retries: 10
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
 
   core-api:
     build:
       context: .
-      dockerfile: backend/Dockerfile
+      dockerfile: docker/Dockerfile.backend
       target: core-api
-    env_file:
-      - .env
-    environment:
-      DATABASE_URL: postgres://automation:automation@postgres:5432/automation
-      PORT: "3001"
-    ports:
-      - "3001:3001"
-    volumes:
-      - workspaces_data:/app/backend/workspaces
+    restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
-    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-automation}:${POSTGRES_PASSWORD:-automation}@postgres:5432/${POSTGRES_DB:-automation}
+      PORT: "3001"
+      API_TOKEN: ${API_TOKEN:-dev-local-setup-token-change-me-32chars}
+      SECRET_ENCRYPTION_KEY: ${SECRET_ENCRYPTION_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:5173}
+      RUST_LOG: ${RUST_LOG_API:-core_api=info,tower_http=info}
+      WORKSPACES_DIR: /app/backend/workspaces
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    ports:
+      - "127.0.0.1:${API_PORT:-3001}:3001"
+    volumes:
+      - workspaces_data:/app/backend/workspaces:ro
+    networks:
+      - backend_net
+      - frontend_net
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3001/api/v1/auth/setup | grep -q '\"needs_setup\":'"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+    logging: *default-logging
 
   worker:
     build:
       context: .
-      dockerfile: backend/Dockerfile
+      dockerfile: docker/Dockerfile.backend
       target: worker
-    env_file:
-      - .env
-    environment:
-      DATABASE_URL: postgres://automation:automation@postgres:5432/automation
-    volumes:
-      - workspaces_data:/app/backend/workspaces
+    restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
       core-api:
-        condition: service_started
-    restart: unless-stopped
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-automation}:${POSTGRES_PASSWORD:-automation}@postgres:5432/${POSTGRES_DB:-automation}
+      SECRET_ENCRYPTION_KEY: ${SECRET_ENCRYPTION_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      ENABLE_WORKSPACE_COMMANDS: ${ENABLE_WORKSPACE_COMMANDS:-false}
+      RUST_LOG: ${RUST_LOG_WORKER:-worker=info,shared=info}
+      WORKSPACES_DIR: /app/backend/workspaces
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      FAL_KEY: ${FAL_KEY:-}
+      FAL_VIDEO_MODEL: ${FAL_VIDEO_MODEL:-}
+      PIXABAY_API_KEY: ${PIXABAY_API_KEY:-}
+      YOUTUBE_CLIENT_ID: ${YOUTUBE_CLIENT_ID:-}
+      YOUTUBE_CLIENT_SECRET: ${YOUTUBE_CLIENT_SECRET:-}
+      YOUTUBE_REFRESH_TOKEN: ${YOUTUBE_REFRESH_TOKEN:-}
+      YOUTUBE_ACCESS_TOKEN: ${YOUTUBE_ACCESS_TOKEN:-}
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+    volumes:
+      - workspaces_data:/app/backend/workspaces:rw
+    networks:
+      - backend_net
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/worker-healthcheck.sh"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    logging: *default-logging
 
   frontend:
     build:
       context: .
-      dockerfile: frontend/Dockerfile
+      dockerfile: docker/Dockerfile.frontend
       args:
-        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:3001/api/v1}
-    ports:
-      - "5173:80"
-    depends_on:
-      - core-api
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/api/v1}
     restart: unless-stopped
+    depends_on:
+      core-api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-5173}:8080"
+    networks:
+      - frontend_net
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+      - /var/cache/nginx:size=64m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    logging: *default-logging
+
+networks:
+  backend_net:
+    driver: bridge
+  frontend_net:
+    driver: bridge
 
 volumes:
   postgres_data:
