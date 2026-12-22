@@ -1,0 +1,105 @@
+name: Automation CI
+on:
+  push:
+    branches: [main, integration/sprint-2, setup/ai-sprint-1, setup/ai-sprint-2, 'sprint*/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: test -s dist/index.html
+
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci_only
+          POSTGRES_DB: automation_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d automation_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://ci:ci_only@127.0.0.1:5432/automation_test
+      PORT: '3001'
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validasi Compose tanpa rahasia
+        working-directory: .
+        run: |
+          touch .env
+          docker compose config --quiet
+      - run: rustup default stable
+      - run: cargo check --workspace --locked
+      - run: cargo test --workspace --locked
+      - run: cargo build --workspace --locked
+      - name: Check API and database after migrations
+        shell: bash
+        run: |
+          export API_TOKEN="$(openssl rand -hex 32)"
+          export SECRET_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+          ./target/debug/core-api &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          curl -fsS --retry 12 --retry-delay 2 --retry-connrefused --max-time 4 \
+            "http://127.0.0.1:$PORT/api/v1/auth/setup" |
+            jq -e '.needs_setup == true'
+          python3 - <<'PY'
+          import json, os, secrets
+          from urllib.error import HTTPError
+          from urllib.request import Request, urlopen
+
+          base = f"http://127.0.0.1:{os.environ['PORT']}/api/v1"
+          try:
+              urlopen(base + "/health", timeout=5)
+          except HTTPError as error:
+              if error.code != 401:
+                  raise
+          else:
+              raise SystemExit("Health anonim harus ditolak")
+
+          body = json.dumps(dict(token=os.environ["API_TOKEN"],
+                                 email="smoke@example.invalid",
+                                 password=secrets.token_hex(24))).encode()
+          setup = Request(base + "/auth/setup", body, {"Content-Type": "application/json"})
+          with urlopen(setup, timeout=15) as response:
+              session = json.load(response)["token"]
+          health = Request(base + "/health", headers={"Authorization": "Bearer " + session})
+          with urlopen(health, timeout=5) as response:
+              data = json.load(response)
+              if response.status != 200 or data.get("status") != "ok" or data.get("db") != "connected":
+                  raise SystemExit("Health API atau database gagal")
+          PY
