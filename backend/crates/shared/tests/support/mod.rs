@@ -6,6 +6,15 @@ use uuid::Uuid;
 // Both integration binaries use this fixture. No shared tables, even when
 // cargo launches multiple processes against the same PostgreSQL service.
 pub async fn isolated_pool() -> PgPool {
+    let pool = isolated_unmigrated_pool().await;
+    sqlx::migrate!("../core-api/migrations")
+        .run(&pool)
+        .await
+        .expect("migrate test schema");
+    pool
+}
+
+pub async fn isolated_unmigrated_pool() -> PgPool {
     let url = env::var("TEST_DATABASE_URL")
         .or_else(|_| env::var("DATABASE_URL"))
         .expect("set TEST_DATABASE_URL to a local PostgreSQL database ending in _test");
@@ -40,9 +49,5 @@ pub async fn isolated_pool() -> PgPool {
         .await
         .unwrap();
     assert_eq!(current, schema);
-    sqlx::migrate!("../core-api/migrations")
-        .run(&pool)
-        .await
-        .expect("migrate test schema");
     pool
 }

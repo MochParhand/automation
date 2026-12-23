@@ -11,12 +11,20 @@ pub struct WorkspaceRunCommand;
 #[ignore = "requires the acc-command:local Docker image"]
 async fn isolated_command() {
     let task_id = uuid::Uuid::new_v4();
+    let dir = workspace::task_dir(task_id);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        // The disposable test directory must allow the container's UID to create its probe.
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o733)).unwrap();
+    }
     let ctx = ToolContext { task_id };
     let input = json!({"task_id":task_id,"command":"python","args":["-c",
         "import os; assert os.getuid()==65534 and not os.getenv('API_TOKEN') and os.listdir('/sys/class/net')==['lo']; assert os.statvfs('/').f_flag & os.ST_RDONLY; open('probe','w').write('ok')"]});
     let result = WorkspaceRunCommand.execute(&input, &ctx).await.unwrap();
     assert_eq!(result["success"], true, "{result}");
-    let dir = workspace::task_dir(task_id);
     assert_eq!(std::fs::read_to_string(dir.join("probe")).unwrap(), "ok");
     std::fs::remove_file(dir.join("probe")).unwrap();
     std::fs::remove_dir(dir).unwrap();

@@ -1,6 +1,7 @@
 use axum::http::{HeaderValue, StatusCode};
 use reqwest::Client;
 use serde_json::{json, Value};
+use sqlx::migrate::Migrate;
 use sqlx::{PgPool, Row};
 use std::env;
 use uuid::Uuid;
@@ -143,6 +144,49 @@ async fn seed_division_and_agent(
     .unwrap();
 
     (division_id, provider_id, agent_id)
+}
+
+#[tokio::test]
+async fn sprint2_migration_preserves_existing_tasks() {
+    const LAST_MAIN_MIGRATION: i64 = 20261221000003;
+    let pool = support::isolated_unmigrated_pool().await;
+    let migrations = sqlx::migrate!("./migrations");
+    assert!(migrations.version_exists(LAST_MAIN_MIGRATION));
+
+    let mut connection = pool.acquire().await.unwrap();
+    connection.ensure_migrations_table().await.unwrap();
+    for migration in migrations
+        .iter()
+        .take_while(|migration| migration.version <= LAST_MAIN_MIGRATION)
+    {
+        connection.apply(migration).await.unwrap();
+    }
+    drop(connection);
+
+    let (division, _, agent) = seed_division_and_agent(&pool, "before-sprint2", None).await;
+    let result = json!({"content": "Hasil lama\nاختبار 🚀"});
+    let task_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO tasks (division_id, agent_id, instruction, status, output_result) \
+         VALUES ($1, $2, 'Perintah lama', 'waiting_approval', $3) RETURNING id",
+    )
+    .bind(division)
+    .bind(agent)
+    .bind(&result)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    migrations.run(&pool).await.unwrap();
+
+    let task: (String, Value, i32, Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        "SELECT status, output_result, attempt_count, claim_token, approved_proposal_id \
+         FROM tasks WHERE id = $1",
+    )
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(task, ("waiting_approval".into(), result, 0, None, None));
 }
 
 #[tokio::test]
