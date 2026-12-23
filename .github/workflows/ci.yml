@@ -160,7 +160,7 @@ jobs:
       - name: Run backend unit & integration tests
         env:
           TEST_DATABASE_URL: postgres://ci:ci_only@127.0.0.1:5432/automation_test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
       - name: Run Docker sandbox test
         env:
           ENABLE_WORKSPACE_COMMANDS: 'true'

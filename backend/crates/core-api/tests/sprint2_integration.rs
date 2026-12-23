@@ -153,7 +153,9 @@ async fn sprint2_migration_preserves_existing_tasks() {
     let migrations = sqlx::migrate!("./migrations");
     assert!(migrations.version_exists(LAST_MAIN_MIGRATION));
 
-    let mut connection = pool.acquire().await.unwrap();
+    // The base migration installs a database-wide extension. Use the same lock as Migrator::run.
+    let mut connection = pool.acquire().await.unwrap().detach();
+    connection.lock().await.unwrap();
     connection.ensure_migrations_table().await.unwrap();
     for migration in migrations
         .iter()
@@ -161,6 +163,7 @@ async fn sprint2_migration_preserves_existing_tasks() {
     {
         connection.apply(migration).await.unwrap();
     }
+    connection.unlock().await.unwrap();
     drop(connection);
 
     let (division, _, agent) = seed_division_and_agent(&pool, "before-sprint2", None).await;
