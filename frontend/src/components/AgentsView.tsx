@@ -192,7 +192,7 @@ export function AgentsView({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!division || !form.name.trim() || !form.primary_provider_id) return;
+    if (!division || !form.name.trim() || !form.primary_provider_id || saving) return;
     setSaving(true);
     const tools = form.allowed_tools;
 
@@ -225,6 +225,8 @@ export function AgentsView({
         });
         setShowCreate(false);
       }
+    } catch {
+      // App menampilkan kegagalan. Biarkan formulir terbuka.
     } finally {
       setSaving(false);
     }
@@ -635,7 +637,7 @@ export function AgentsView({
                         aria-checked={agent.is_active}
                         aria-label={`Aktifkan atau nonaktifkan ${agent.name}`}
                         onClick={() =>
-                          onUpdateAgent(agent.id, { is_active: !agent.is_active })
+                          void onUpdateAgent(agent.id, { is_active: !agent.is_active }).catch(() => undefined)
                         }
                         title={
                           agent.is_active

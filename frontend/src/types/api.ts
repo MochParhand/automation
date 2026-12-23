@@ -135,7 +135,7 @@ export interface TaskLog {
   created_at: string;
 }
 
-export interface ChatMessageTask {
+export interface Message {
   task_id: string;
   agent_id: string;
   agent_name: string;
@@ -147,6 +147,28 @@ export interface ChatMessageTask {
   created_at: string;
 }
 
+export interface Task {
+  id: string;
+  division_id: string;
+  agent_id: string;
+  parent_task_id: string | null;
+  instruction: string;
+  input_payload: unknown;
+  output_result: unknown;
+  feedback: string | null;
+  status: TaskStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PendingAction {
+  proposal_id: string;
+  version: number;
+  tool: string;
+  target_label: string;
+  summary: string;
+}
+
 export interface SendCommandPayload {
   agent_id: string;
   instruction: string;
@@ -156,6 +178,7 @@ export interface SendCommandPayload {
 export interface TaskActionPayload {
   action: TaskActionType;
   feedback?: string;
+  proposal_id?: string;
 }
 
 export interface DivisionUsage {
@@ -178,15 +201,19 @@ export interface AvailableTool {
 }
 
 export interface NotificationSettings {
-  telegram_bot_token_masked?: string | null;
-  telegram_chat_id?: string | null;
-  notification_webhook_url?: string | null;
+  telegram_bot_token: string | null;
+  telegram_bot_token_masked: string | null;
+  has_telegram_bot_token: boolean;
+  telegram_chat_id: string | null;
+  notification_webhook_url: string | null;
+  notify_webhook_url: string | null;
 }
 
 export interface UpdateSettingsPayload {
   telegram_bot_token?: string | null;
   telegram_chat_id?: string | null;
   notification_webhook_url?: string | null;
+  notify_webhook_url?: string | null;
 }
 
 export interface TaskArtifact {

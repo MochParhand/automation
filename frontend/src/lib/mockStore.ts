@@ -1,7 +1,7 @@
 import type {
   Agent,
   AvailableTool,
-  ChatMessageTask,
+  Message,
   CreateAgentPayload,
   CreateDivisionPayload,
   CreateProviderPayload,
@@ -9,6 +9,7 @@ import type {
   LlmProvider,
   NotificationSettings,
   SendCommandPayload,
+  Task,
   TaskActionPayload,
   TaskArtifact,
   TestLlmPayload,
@@ -18,6 +19,8 @@ import type {
   UpdateSettingsPayload,
   UsageSummary,
 } from '../types/api';
+import { ApiError } from './api';
+import { commandFingerprint, getPendingAction, newTaskKey } from './tasks';
 
 export const DEFAULT_TOOLS: AvailableTool[] = [
   {
@@ -85,14 +88,17 @@ const mockArtifactsByTask: Record<string, TaskArtifact[]> = {
 };
 
 let mockSettings: NotificationSettings = {
+  telegram_bot_token: null,
   telegram_bot_token_masked: null,
-  telegram_chat_id: '',
-  notification_webhook_url: '',
+  has_telegram_bot_token: false,
+  telegram_chat_id: null,
+  notification_webhook_url: null,
+  notify_webhook_url: null,
 };
 const nowIso = (offsetMinutes = 0) =>
   new Date(Date.now() + offsetMinutes * 60_000).toISOString();
 
-const uid = () => crypto.randomUUID?.() ?? `id-${Math.random().toString(36).slice(2, 10)}`;
+const uid = newTaskKey;
 
 const maskKey = (raw?: string | null): string | null => {
   if (!raw || !raw.trim()) return null;
@@ -235,7 +241,7 @@ let mockAgents: Agent[] = [
   },
 ];
 
-let mockMessagesByDivision: Record<string, ChatMessageTask[]> = {
+let mockMessagesByDivision: Record<string, Message[]> = {
   'div-it': [
     {
       task_id: 'task-101',
@@ -246,6 +252,13 @@ let mockMessagesByDivision: Record<string, ChatMessageTask[]> = {
         summary:
           'P95 pool acquisition spiked to 142ms during the 08:00 UTC batch sync. Recommend increasing SQLx max_connections from 10 to 20 and enabling prepared statement caching.',
         recommended_action: 'Apply pool config patch via ShipBot',
+        pending_action: {
+          proposal_id: '902ab0a2-eabe-42b8-bce1-aa170fe68492',
+          version: 1,
+          tool: 'webhook_post',
+          target_label: 'Penerima simulasi',
+          summary: 'Kirim ringkasan analisis koneksi PostgreSQL.',
+        },
       },
       feedback: null,
       status: 'waiting_approval',
@@ -293,6 +306,36 @@ let mockMessagesByDivision: Record<string, ChatMessageTask[]> = {
   ],
   'div-research': [],
 };
+
+const commandIntents = new Map<string, { fingerprint: string; taskId: string }>();
+const taskInputs = new Map<string, unknown>();
+const taskParents = new Map<string, string>();
+
+function toTask(divisionId: string, message: Message): Task {
+  return {
+    id: message.task_id,
+    division_id: divisionId,
+    agent_id: message.agent_id,
+    parent_task_id: taskParents.get(message.task_id) ?? null,
+    instruction: message.instruction,
+    input_payload: taskInputs.get(message.task_id) ?? {},
+    output_result: message.output_result,
+    feedback: message.feedback,
+    status: message.status,
+    created_at: message.created_at,
+    updated_at: message.logs.at(-1)?.created_at ?? message.created_at,
+  };
+}
+
+function simulateWork(message: Message, output: unknown) {
+  setTimeout(() => {
+    if (message.status !== 'queued') return;
+    message.status = 'waiting_approval';
+    message.output_result = output;
+    message.logs = [...message.logs, { level: 'info', message: 'Simulasi worker selesai', created_at: nowIso() }];
+    recomputePendingCounts();
+  }, 600);
+}
 
 function recomputePendingCounts() {
   mockDivisions = mockDivisions.map((div) => {
@@ -409,42 +452,71 @@ export const mockApi = {
     if (!updated) throw new Error('Agent not found');
     return updated;
   },
-  getDivisionMessages: async (divisionId: string): Promise<ChatMessageTask[]> => {
-    return [...(mockMessagesByDivision[divisionId] ?? [])].sort(
+  getDivisionMessages: async (divisionId: string): Promise<Message[]> => {
+    return (mockMessagesByDivision[divisionId] ?? []).map((message) => ({ ...message })).sort(
       (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime(),
     );
   },
   sendCommand: async (
     divisionId: string,
     payload: SendCommandPayload,
-  ): Promise<ChatMessageTask> => {
+    idempotencyKey: string,
+  ): Promise<Task> => {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(idempotencyKey)) {
+      throw new ApiError(400, 'Idempotency-Key harus berupa UUID v4', 'INVALID_IDEMPOTENCY_KEY');
+    }
     const agent = mockAgents.find((a) => a.id === payload.agent_id);
-    const task: ChatMessageTask = {
+    if (!agent?.is_active || agent.division_id !== divisionId) {
+      throw new ApiError(400, 'Agen tidak aktif atau tidak tersedia di divisi ini');
+    }
+    const fingerprint = commandFingerprint(payload);
+    const key = `${divisionId}/${idempotencyKey}`;
+    const intent = commandIntents.get(key);
+    if (intent) {
+      if (intent.fingerprint !== fingerprint) {
+        throw new ApiError(409, 'Kunci pengiriman sudah digunakan', 'IDEMPOTENCY_CONFLICT');
+      }
+      const existing = mockMessagesByDivision[divisionId].find((message) => message.task_id === intent.taskId);
+      if (existing) return toTask(divisionId, existing);
+    }
+    const task: Message = {
       task_id: uid(),
       agent_id: payload.agent_id,
-      agent_name: agent?.name ?? 'Agent',
+      agent_name: agent.name,
       instruction: payload.instruction,
-      output_result: {
-        summary: `[Demo Output] Completed analysis for: "${payload.instruction}". Ready for your approval.`,
-      },
+      output_result: null,
       feedback: null,
-      status: 'waiting_approval',
-      logs: [
-        { level: 'info', message: 'Task queued and picked up by demo worker', created_at: nowIso() },
-        { level: 'info', message: 'LLM synthesis finished (waiting_approval)', created_at: nowIso() },
-      ],
+      status: 'queued',
+      logs: [{ level: 'info', message: 'Tugas demo masuk antrean', created_at: nowIso() }],
       created_at: nowIso(),
     };
     mockMessagesByDivision[divisionId] = [...(mockMessagesByDivision[divisionId] ?? []), task];
-    recomputePendingCounts();
-    return task;
+    commandIntents.set(key, { fingerprint, taskId: task.task_id });
+    taskInputs.set(task.task_id, payload.input_payload ?? {});
+    simulateWork(task, { summary: `Hasil simulasi untuk "${payload.instruction}".` });
+    return toTask(divisionId, task);
   },
-  performTaskAction: async (taskId: string, payload: TaskActionPayload): Promise<void> => {
+  performTaskAction: async (taskId: string, payload: TaskActionPayload): Promise<Task> => {
     for (const [divId, list] of Object.entries(mockMessagesByDivision)) {
       const idx = list.findIndex((t) => t.task_id === taskId);
       if (idx === -1) continue;
       const target = list[idx];
-      if (payload.action === 'approve') {
+      const proposal = getPendingAction(target.output_result);
+      if (payload.proposal_id !== proposal?.proposal_id) {
+        throw new ApiError(409, 'Proposal sudah berubah', 'STALE_PROPOSAL');
+      }
+      if (target.status !== 'waiting_approval') {
+        throw new ApiError(409, 'Tugas tidak sedang menunggu persetujuan', 'TASK_STATE_CONFLICT');
+      }
+      if (payload.action === 'revise' && !payload.feedback?.trim()) {
+        throw new ApiError(400, 'Isi catatan revisi', 'FEEDBACK_REQUIRED');
+      }
+      target.feedback = payload.feedback ?? null;
+      if (payload.action === 'approve' && proposal) {
+        target.status = 'queued';
+        target.output_result = null;
+        simulateWork(target, { summary: 'Simulasi aksi selesai. Hasil siap diperiksa.' });
+      } else if (payload.action === 'approve') {
         target.status = 'approved';
         target.logs = [
           ...target.logs,
@@ -454,8 +526,10 @@ export const mockApi = {
         if (agent?.next_agent_id) {
           const nextAgent = mockAgents.find((a) => a.id === agent.next_agent_id);
           if (nextAgent) {
+            const childId = uid();
+            taskParents.set(childId, taskId);
             list.push({
-              task_id: uid(),
+              task_id: childId,
               agent_id: nextAgent.id,
               agent_name: nextAgent.name,
               instruction: `[Chained from ${agent.name}] Continue work based on approved task ${taskId.slice(0, 8)}`,
@@ -476,8 +550,8 @@ export const mockApi = {
           }
         }
       } else if (payload.action === 'revise') {
-        target.feedback = payload.feedback ?? null;
         target.status = 'queued';
+        target.output_result = null;
         target.logs = [
           ...target.logs,
           {
@@ -486,8 +560,13 @@ export const mockApi = {
             created_at: nowIso(),
           },
         ];
+        simulateWork(target, {
+          summary: `Hasil simulasi setelah revisi: ${payload.feedback}`,
+          ...(proposal ? {
+            pending_action: { ...proposal, proposal_id: uid(), version: proposal.version + 1 },
+          } : {}),
+        });
       } else if (payload.action === 'reject') {
-        target.feedback = payload.feedback ?? null;
         target.status = 'rejected';
         target.logs = [
           ...target.logs,
@@ -496,8 +575,9 @@ export const mockApi = {
       }
       mockMessagesByDivision[divId] = [...list];
       recomputePendingCounts();
-      return;
+      return toTask(divId, target);
     }
+    throw new ApiError(404, 'Tugas tidak ditemukan');
   },
   getUsageSummary: async (): Promise<UsageSummary> => ({
     today_cost_usd: 4.82,
@@ -513,19 +593,30 @@ export const mockApi = {
   getTools: async (): Promise<AvailableTool[]> => [...DEFAULT_TOOLS],
   getSettings: async (): Promise<NotificationSettings> => ({ ...mockSettings }),
   updateSettings: async (payload: UpdateSettingsPayload): Promise<NotificationSettings> => {
+    const token = payload.telegram_bot_token?.trim();
+    if (token === '') throw new ApiError(400, 'Kirim null untuk menghapus token');
+    const masked = payload.telegram_bot_token === null
+      ? null
+      : token && !token.startsWith('••••')
+        ? (Array.from(token).length < 8 ? '••••' : maskKey(token))
+        : mockSettings.telegram_bot_token_masked;
+    const webhook = payload.notification_webhook_url !== undefined
+      ? payload.notification_webhook_url
+      : payload.notify_webhook_url;
+    if (webhook?.trim() && !/^https?:\/\//i.test(webhook.trim())) {
+      throw new ApiError(400, 'URL webhook harus menggunakan HTTP atau HTTPS');
+    }
+    const webhookValue = webhook === undefined ? mockSettings.notification_webhook_url : webhook?.trim() || null;
     mockSettings = {
-      telegram_bot_token_masked:
-        payload.telegram_bot_token !== undefined
-          ? maskKey(payload.telegram_bot_token)
-          : mockSettings.telegram_bot_token_masked,
+      telegram_bot_token: masked,
+      telegram_bot_token_masked: masked,
+      has_telegram_bot_token: masked !== null,
       telegram_chat_id:
         payload.telegram_chat_id !== undefined
-          ? payload.telegram_chat_id
+          ? payload.telegram_chat_id?.trim() || null
           : mockSettings.telegram_chat_id,
-      notification_webhook_url:
-        payload.notification_webhook_url !== undefined
-          ? payload.notification_webhook_url
-          : mockSettings.notification_webhook_url,
+      notification_webhook_url: webhookValue,
+      notify_webhook_url: webhookValue,
     };
     return { ...mockSettings };
   },

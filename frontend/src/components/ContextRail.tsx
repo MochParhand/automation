@@ -1,6 +1,8 @@
+import { X } from 'lucide-react';
+import { useEffect } from 'react';
 import type {
   Agent,
-  ChatMessageTask,
+  Message,
   Division,
   LlmProvider,
   TaskArtifact,
@@ -13,9 +15,11 @@ interface ContextRailProps {
   divisions: Division[];
   agents: Agent[];
   providers: LlmProvider[];
-  messages: ChatMessageTask[];
+  messages: Message[];
   artifactsByTask: Record<string, TaskArtifact[]>;
   usage: UsageSummary | null;
+  compactOpen: boolean;
+  onCloseCompact: () => void;
   onSelectChat: () => void;
   onSelectFinOps: () => void;
 }
@@ -28,9 +32,20 @@ export function ContextRail({
   messages,
   artifactsByTask,
   usage,
+  compactOpen,
+  onCloseCompact,
   onSelectChat,
   onSelectFinOps,
 }: ContextRailProps) {
+  useEffect(() => {
+    if (!compactOpen) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onCloseCompact();
+    };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, [compactOpen, onCloseCompact]);
+
   const providerById = new Map(providers.map((p) => [p.id, p]));
   const pendingTasks = messages.filter((m) => m.status === 'waiting_approval');
   const waitingAgentIds = new Set(pendingTasks.map((m) => m.agent_id));
@@ -47,10 +62,23 @@ export function ContextRail({
   const totalDivisionBudget = divisions.reduce((sum, d) => sum + (d.monthly_budget_usd || 0), 0);
 
   return (
+    <>
+    {compactOpen && <button type="button" aria-label="Tutup panel konteks dari luar"
+      onClick={onCloseCompact} className="fixed inset-0 z-30 bg-black/40 xl:hidden" />}
     <aside
+      id="division-context"
       aria-label="Panel konteks divisi"
-      className="app-context-rail hidden h-full w-[300px] shrink-0 flex-col gap-5 overflow-y-auto border-l neu-divider p-4 xl:flex"
+      className={`app-context-rail h-full w-[min(100%,300px)] shrink-0 flex-col gap-5 overflow-y-auto overscroll-contain border-l neu-divider p-4 xl:static xl:flex xl:w-[300px] ${
+        compactOpen ? 'fixed inset-y-0 right-0 z-40 flex' : 'hidden'
+      }`}
     >
+      {compactOpen && <div className="flex items-center justify-between gap-3 xl:hidden">
+        <h2 className="text-sm font-semibold text-neu-primary">Konteks divisi</h2>
+        <button type="button" autoFocus onClick={onCloseCompact} aria-label="Tutup panel konteks"
+          className="neu-btn-sm flex h-8 w-8 items-center justify-center rounded-lg">
+          <X className="h-4 w-4" />
+        </button>
+      </div>}
       {/* Active Division Agents */}
       <section>
         <div className="mb-2.5 flex items-center justify-between">
@@ -206,5 +234,6 @@ export function ContextRail({
         </button>
       </section>
     </aside>
+    </>
   );
 }

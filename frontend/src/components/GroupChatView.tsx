@@ -24,25 +24,31 @@ import {
 } from 'lucide-react';
 import type {
   Agent,
-  ChatMessageTask,
+  Message,
   Division,
   SendCommandPayload,
+  TaskActionPayload,
   TaskActionType,
   TaskArtifact,
 } from '../types/api';
-import { api } from '../lib/api';
+import { api, ApiError, errorMessage } from '../lib/api';
 import { extractOutputDisplay, formatBytes, formatTime, getStatusMeta } from '../lib/format';
+import { getPendingAction } from '../lib/tasks';
+import { useCommandDraft } from '../lib/useCommandDraft';
 
 interface GroupChatViewProps {
   division: Division | null;
+  draftKey: string;
   role: string;
   agents: Agent[];
-  messages: ChatMessageTask[];
+  messages: Message[];
   artifactsByTask: Record<string, TaskArtifact[]>;
   loading: boolean;
+  feedError: string | null;
   onRefresh: () => void;
-  onSendCommand: (payload: SendCommandPayload) => Promise<void>;
-  onTaskAction: (taskId: string, action: TaskActionType, feedback?: string) => Promise<void>;
+  onConflict: () => Promise<boolean>;
+  onSendCommand: (payload: SendCommandPayload, idempotencyKey: string) => Promise<void>;
+  onTaskAction: (taskId: string, payload: TaskActionPayload) => Promise<void>;
   onNavigateToAgents: () => void;
   onNotify?: (message: string, tone?: 'success' | 'error' | 'info') => void;
 }
@@ -62,53 +68,75 @@ const isCodeOrTextArtifact = (a: TaskArtifact) =>
     a.name,
   );
 
+function decisionVersion(message: Message) {
+  return getPendingAction(message.output_result)?.proposal_id ?? JSON.stringify([
+    message.output_result, message.logs.length, message.logs.at(-1)?.created_at,
+  ]);
+}
+
+function ArtifactMedia({ artifact, video }: { artifact: TaskArtifact; video: boolean }) {
+  const [blobUrl, setBlobUrl] = useState<string>();
+  const [failed, setFailed] = useState(false);
+  const downloadUrl = artifact.download_url;
+  useEffect(() => {
+    if (!downloadUrl.startsWith('/')) return;
+    const controller = new AbortController();
+    let url: string | undefined;
+    void api.fetchArtifactBlob(downloadUrl, controller.signal).then((blob) => {
+      if (!controller.signal.aborted) {
+        url = URL.createObjectURL(blob);
+        setBlobUrl(url);
+      }
+    }).catch(() => {
+      if (!controller.signal.aborted) setFailed(true);
+    });
+    return () => {
+      controller.abort();
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [downloadUrl]);
+  const url = downloadUrl.startsWith('/') ? blobUrl : api.resolveArtifactUrl(downloadUrl);
+  if (!url) return <p className="px-1 text-xs text-neu-secondary">
+    {failed ? 'Pratinjau gagal dimuat. File tetap dapat diunduh.' : 'Memuat pratinjau…'}
+  </p>;
+  return video
+    ? <video controls playsInline preload="metadata" src={url} className="max-h-72 w-full rounded-lg bg-black/80" />
+    : <img src={url} alt={artifact.name} loading="lazy" className="max-h-64 w-full rounded-lg object-contain" />;
+}
+
 export function GroupChatView({ role,
   division,
+  draftKey,
   agents,
   messages,
   artifactsByTask,
   loading,
+  feedError,
   onRefresh,
+  onConflict,
   onSendCommand,
   onTaskAction,
   onNavigateToAgents,
   onNotify,
 }: GroupChatViewProps) {
-  const [selectedAgentId, setSelectedAgentId] = useState<string>('');
-  const [instruction, setInstruction] = useState('');
-  const [showPayload, setShowPayload] = useState(false);
-  const [payloadText, setPayloadText] = useState('{}');
-  const [payloadError, setPayloadError] = useState<string | null>(null);
-  const [sending, setSending] = useState(false);
-  const [mediaUrls, setMediaUrls] = useState<Record<string, string>>({});
-
-  useEffect(() => {
-    let active = true;
-    const urls: string[] = [];
-    const media = Object.values(artifactsByTask).flat().filter((artifact) =>
-      (isVideoArtifact(artifact) || isImageArtifact(artifact)) && artifact.download_url.startsWith('/'),
-    );
-    Promise.all(media.map(async (artifact) => {
-      try {
-        const blob = await api.fetchArtifactBlob(artifact.download_url);
-        if (!active) return null;
-        const url = URL.createObjectURL(blob);
-        urls.push(url);
-        return [artifact.download_url, url] as const;
-      } catch { return null; }
-    })).then((entries) => {
-      if (active) setMediaUrls(Object.fromEntries(entries.filter((entry): entry is readonly [string, string] => entry !== null)));
-    });
-    return () => { active = false; urls.forEach(URL.revokeObjectURL); };
-  }, [artifactsByTask]);
+  const { draft, sending, error: commandError, update: updateDraft, submit } = useCommandDraft(draftKey, onSendCommand);
+  const { instruction, showPayload, payloadText } = draft;
+  const activeAgents = agents.filter((agent) => agent.is_active);
+  const selectedAgentId = activeAgents.some((agent) => agent.id === draft.agentId)
+    ? draft.agentId
+    : activeAgents[0]?.id ?? '';
 
   const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
   const [revisingTaskId, setRevisingTaskId] = useState<string | null>(null);
-  const [feedbackDraft, setFeedbackDraft] = useState('');
-  const [actionBusy, setActionBusy] = useState<{
-    taskId: string;
-    action: TaskActionType;
-  } | null>(null);
+  const feedbackKey = `${draftKey}/feedback`;
+  const [feedbackByTask, setFeedbackByTask] = useState<Record<string, string>>(() => {
+    try { return JSON.parse(sessionStorage.getItem(feedbackKey) ?? '{}') ?? {}; } catch { return {}; }
+  });
+  const [actionBusy, setActionBusy] = useState<Record<string, TaskActionType>>({});
+  const locks = useRef(new Set<string>());
+  const conflicts = useRef(new Map<string, string>());
+  const [actionErrors, setActionErrors] = useState<Record<string, string>>({});
+  const previewRequest = useRef(0);
 
   const [previewModal, setPreviewModal] = useState<{
     name: string;
@@ -120,6 +148,7 @@ export function GroupChatView({ role,
   const feedEndRef = useRef<HTMLDivElement | null>(null);
 
   const handleOpenCodePreview = async (artifact: TaskArtifact) => {
+    const request = ++previewRequest.current;
     if (artifact.preview_content !== undefined) {
       setPreviewModal({
         name: artifact.name,
@@ -137,6 +166,7 @@ export function GroupChatView({ role,
     });
     try {
       const text = await api.fetchArtifactText(artifact.download_url);
+      if (request !== previewRequest.current) return;
       setPreviewModal({
         name: artifact.name,
         content: text,
@@ -144,6 +174,7 @@ export function GroupChatView({ role,
         error: null,
       });
     } catch (err) {
+      if (request !== previewRequest.current) return;
       setPreviewModal({
         name: artifact.name,
         content: '',
@@ -194,58 +225,66 @@ export function GroupChatView({ role,
   };
 
   useEffect(() => {
-    if (agents.length > 0 && !agents.some((a) => a.id === selectedAgentId)) {
-      setSelectedAgentId(agents[0].id);
-    } else if (agents.length === 0) {
-      setSelectedAgentId('');
-    }
-  }, [agents, selectedAgentId]);
-
-  useEffect(() => {
-    feedEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    feedEndRef.current?.scrollIntoView?.({ behavior: 'smooth' });
   }, [messages.length, division?.id]);
 
-  const handleSubmit = async (e?: React.FormEvent) => {
+  const handleSubmit = (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (!division || !selectedAgentId || !instruction.trim() || sending) return;
+    if (division && role !== 'viewer') void submit(selectedAgentId);
+  };
 
-    let parsedPayload: Record<string, unknown> = {};
-    if (showPayload && payloadText.trim()) {
-      try {
-        parsedPayload = JSON.parse(payloadText);
-        setPayloadError(null);
-      } catch {
-        setPayloadError('Format JSON tidak valid');
-        return;
-      }
-    }
+  const updateFeedback = (taskId: string, value: string) => {
+    setFeedbackByTask((current) => {
+      const next = { ...current };
+      if (value) next[taskId] = value;
+      else delete next[taskId];
+      try { sessionStorage.setItem(feedbackKey, JSON.stringify(next)); } catch { /* Draf tetap di memori. */ }
+      return next;
+    });
+  };
 
-    setSending(true);
+  const handleAction = async (message: Message, action: TaskActionType, feedback?: string) => {
+    const taskId = message.task_id;
+    const proposal = getPendingAction(message.output_result);
+    const revision = decisionVersion(message);
+    if (role === 'viewer' || message.status !== 'waiting_approval' ||
+      locks.current.has(taskId) || conflicts.current.get(taskId) === revision) return;
+    locks.current.add(taskId);
+    setActionBusy((current) => ({ ...current, [taskId]: action }));
+    setActionErrors((current) => ({ ...current, [taskId]: '' }));
     try {
-      await onSendCommand({
-        agent_id: selectedAgentId,
-        instruction: instruction.trim(),
-        input_payload: parsedPayload,
+      await onTaskAction(taskId, {
+        action,
+        ...(feedback !== undefined ? { feedback } : {}),
+        ...(proposal ? { proposal_id: proposal.proposal_id } : {}),
       });
-      setInstruction('');
-      setPayloadText('{}');
-      setShowPayload(false);
+      setRevisingTaskId((current) => current === taskId ? null : current);
+      updateFeedback(taskId, '');
+    } catch (error) {
+      let message = errorMessage(error, 'Gagal memproses keputusan');
+      if (error instanceof ApiError && error.status === 409) {
+        conflicts.current.set(taskId, revision);
+        message = error.code === 'STALE_PROPOSAL'
+          ? 'Proposal sudah berubah atau kedaluwarsa (HTTP 409). Periksa proposal terbaru.'
+          : error.code === 'TASK_STATE_CONFLICT'
+            ? 'Status tugas sudah berubah (HTTP 409). Periksa tugas terbaru.'
+            : `${message}. Periksa tugas terbaru sebelum mengambil keputusan.`;
+        void onConflict();
+      }
+      setActionErrors((current) => ({ ...current, [taskId]: message }));
     } finally {
-      setSending(false);
+      locks.current.delete(taskId);
+      setActionBusy((current) => {
+        const next = { ...current };
+        delete next[taskId];
+        return next;
+      });
     }
   };
 
-  const handleAction = async (taskId: string, action: TaskActionType, feedback?: string) => {
-    setActionBusy({ taskId, action });
-    try {
-      await onTaskAction(taskId, action, feedback);
-      if (revisingTaskId === taskId) {
-        setRevisingTaskId(null);
-        setFeedbackDraft('');
-      }
-    } finally {
-      setActionBusy(null);
-    }
+  const closePreview = () => {
+    previewRequest.current++;
+    setPreviewModal(null);
   };
 
   if (!division) {
@@ -256,7 +295,7 @@ export function GroupChatView({ role,
         </div>
         <p className="mt-4 text-sm font-semibold text-neu-primary">Belum Ada Divisi Dipilih</p>
         <p className="mt-1 text-xs text-neu-secondary">
-          Pilih atau buat divisi di menu samping untuk mulai memberi tugas ke agen AI.
+          {role === 'admin' ? 'Pilih atau buat divisi di menu samping.' : 'Pilih divisi di menu samping untuk membuka percakapan.'}
         </p>
       </div>
     );
@@ -265,7 +304,7 @@ export function GroupChatView({ role,
   const agentMap = new Map(agents.map((a) => [a.id, a]));
 
   return (
-    <div className="flex h-full flex-col bg-neu">
+    <div className="flex h-full min-h-0 flex-col bg-neu">
       {/* Channel Utility Bar */}
       <div className="flex items-center justify-between border-b neu-divider px-4 py-2.5 sm:px-6">
         <div className="flex items-center gap-3 min-w-0">
@@ -283,6 +322,7 @@ export function GroupChatView({ role,
           type="button"
           onClick={onRefresh}
           disabled={loading}
+          aria-label="Segarkan percakapan"
           className="neu-btn-sm flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 font-mono text-[11px] font-medium text-neu-primary"
         >
           <RefreshCw className={`h-3.5 w-3.5 text-neu-accent ${loading ? 'animate-spin' : ''}`} />
@@ -290,47 +330,60 @@ export function GroupChatView({ role,
         </button>
       </div>
 
-      {/* Group Chat Feed */}
-      <div className="flex-1 space-y-6 overflow-y-auto px-4 py-5 sm:px-6">
-        {messages.length === 0 ? (
+      {feedError && <div role="alert" className="border-b neu-divider px-4 py-2 text-xs text-neu-rose sm:px-6">
+        Gagal menyegarkan percakapan. {feedError}
+      </div>}
+      <div aria-busy={loading} className="min-h-0 flex-1 space-y-6 overflow-y-auto overscroll-contain px-4 py-5 sm:px-6">
+        {loading && messages.length === 0 ? (
+          <p role="status" className="p-4 text-center text-sm text-neu-secondary">Memuat percakapan…</p>
+        ) : feedError && messages.length === 0 ? (
+          <p className="p-4 text-center text-sm text-neu-secondary">Gunakan tombol Segarkan untuk mencoba lagi.</p>
+        ) : messages.length === 0 ? (
           <div className="neu-inset mx-auto mt-10 max-w-sm rounded-2xl p-6 text-center">
             <Terminal className="mx-auto mb-3 h-7 w-7 text-neu-secondary" />
             <h3 className="text-sm font-semibold text-neu-primary">Ruang Chat Siap</h3>
             {agents.length === 0 ? (
               <>
                 <p className="mt-1.5 text-xs text-neu-secondary">
-                  Belum ada agen di divisi <strong>#{division.name}</strong>. Buat agen dulu di menu
-                  Agen AI untuk mulai memberi perintah.
+                  Belum ada agen di divisi <strong>#{division.name}</strong>.
                 </p>
-                <button
+                {role === 'admin' && <button
                   type="button"
-                  hidden={role!=="admin"} onClick={onNavigateToAgents}
+                  onClick={onNavigateToAgents}
                   className="neu-btn mx-auto mt-5 inline-flex items-center gap-2 rounded-xl px-4 py-2.5 font-mono text-xs font-semibold text-neu-accent"
                 >
                   <Plus className="h-4 w-4" />
                   Buat Agen Pertama
-                </button>
+                </button>}
               </>
             ) : (
               <p className="mt-1 text-xs text-neu-secondary">
-                Pilih agen di bawah lalu kirim perintah pertamamu.
+                {role === 'viewer' ? 'Tugas akan muncul di sini setelah dikirim.' : 'Pilih agen di bawah lalu kirim perintah pertamamu.'}
               </p>
             )}
           </div>
         ) : (
           messages.map((msg) => {
             const statusMeta = getStatusMeta(msg.status);
-            const { primaryText, extraJson } = extractOutputDisplay(msg.output_result);
+            const proposal = getPendingAction(msg.output_result);
+            const hasProposal = !!msg.output_result && typeof msg.output_result === 'object' &&
+              'pending_action' in msg.output_result && msg.output_result.pending_action != null;
+            const output = hasProposal
+              ? Object.fromEntries(Object.entries(msg.output_result as object).filter(([key]) => key !== 'pending_action'))
+              : msg.output_result;
+            const { primaryText, extraJson } = extractOutputDisplay(output);
             const logsOpen = !!expandedLogs[msg.task_id];
             const agent = agentMap.get(msg.agent_id);
             const nextAgent = agent?.next_agent_id
               ? agentMap.get(agent.next_agent_id)
               : undefined;
-            const busy = actionBusy?.taskId === msg.task_id;
-            const busyAction = busy ? actionBusy.action : null;
+            const busyAction = actionBusy[msg.task_id];
+            const blocked = conflicts.current.get(msg.task_id) === decisionVersion(msg) || (hasProposal && !proposal);
+            const busy = !!busyAction || blocked;
+            const feedbackDraft = feedbackByTask[msg.task_id] ?? '';
 
             return (
-              <div key={msg.task_id} className="space-y-4">
+              <article key={msg.task_id} aria-label={`Tugas ${msg.task_id}`} className="space-y-4">
                 {/* User Command Panel (Extruded, Right-Aligned) */}
                 <div className="flex justify-end">
                   <div className="neu-raised max-w-[88%] rounded-2xl px-4 py-3 sm:max-w-[72%]">
@@ -340,7 +393,7 @@ export function GroupChatView({ role,
                       </span>
                       <span className="text-neu-secondary">{formatTime(msg.created_at)}</span>
                     </div>
-                    <p className="whitespace-pre-wrap text-sm leading-relaxed text-neu-primary">
+                    <p className="break-words whitespace-pre-wrap text-sm leading-relaxed text-neu-primary">
                       {msg.instruction}
                     </p>
                   </div>
@@ -371,7 +424,7 @@ export function GroupChatView({ role,
 
                     {/* Primary Output Text */}
                     {primaryText ? (
-                      <div className="whitespace-pre-wrap text-sm leading-relaxed text-neu-primary">
+                      <div className="break-words whitespace-pre-wrap text-sm leading-relaxed text-neu-primary">
                         {primaryText}
                       </div>
                     ) : !extraJson ? (
@@ -411,20 +464,13 @@ export function GroupChatView({ role,
 
                           <div className="space-y-2.5">
                             {taskArtifacts.map((artifact) => {
-                              const resolvedUrl = mediaUrls[artifact.download_url] || (artifact.download_url.startsWith('/') ? '' : api.resolveArtifactUrl(artifact.download_url));
                               if (isVideoArtifact(artifact)) {
                                 return (
                                   <div
                                     key={artifact.name}
                                     className="neu-inset space-y-2 rounded-xl p-2.5"
                                   >
-                                    <video
-                                      controls
-                                      playsInline
-                                      preload="metadata"
-                                      src={resolvedUrl}
-                                      className="max-h-72 w-full rounded-lg bg-black/80"
-                                    />
+                                    <ArtifactMedia artifact={artifact} video />
                                     <div className="flex items-center justify-between gap-2 px-1">
                                       <div className="flex min-w-0 items-center gap-2 font-mono text-[11px]">
                                         <Film className="h-3.5 w-3.5 shrink-0 text-neu-accent" />
@@ -454,11 +500,7 @@ export function GroupChatView({ role,
                                     key={artifact.name}
                                     className="neu-inset space-y-2 rounded-xl p-2.5"
                                   >
-                                    <img
-                                      src={resolvedUrl}
-                                      alt={artifact.name}
-                                      className="max-h-64 w-full rounded-lg object-contain"
-                                    />
+                                    <ArtifactMedia artifact={artifact} video={false} />
                                     <div className="flex items-center justify-between gap-2 px-1">
                                       <div className="flex min-w-0 items-center gap-2 font-mono text-[11px]">
                                         <ImageIcon className="h-3.5 w-3.5 shrink-0 text-neu-accent" />
@@ -584,10 +626,28 @@ export function GroupChatView({ role,
                       </div>
                     )}
 
-                    {/* Tactile Approval Control Deck */}
+                    {proposal && (
+                      <section aria-label="Rincian proposal aksi" className="neu-inset mt-4 min-w-0 space-y-2 rounded-xl p-3 text-xs">
+                        <h3 className="font-semibold text-neu-primary">
+                          {msg.status === 'waiting_approval' ? 'Proposal aksi' : 'Proposal terakhir'} · Versi {proposal.version}
+                        </h3>
+                        <dl className="space-y-1 break-words text-neu-secondary">
+                          <div><dt className="inline font-semibold">Alat </dt><dd className="inline font-mono">{proposal.tool}</dd></div>
+                          <div><dt className="inline font-semibold">Tujuan </dt><dd className="inline">{proposal.target_label}</dd></div>
+                          <div><dt className="inline font-semibold">Ringkasan </dt><dd className="inline">{proposal.summary}</dd></div>
+                          <div><dt className="inline font-semibold">ID proposal </dt><dd className="inline break-all font-mono">{proposal.proposal_id}</dd></div>
+                        </dl>
+                      </section>
+                    )}
+                    {hasProposal && !proposal && <p role="alert" className="mt-3 text-xs text-neu-rose">
+                      Rincian proposal tidak lengkap. Segarkan percakapan sebelum mengambil keputusan.
+                    </p>}
+                    {actionErrors[msg.task_id] && <p role="alert" className="mt-3 break-words text-xs text-neu-rose">
+                      {actionErrors[msg.task_id]}
+                    </p>}
                     {role !== 'viewer' && msg.status === 'waiting_approval' && (
                       <div className="mt-4 space-y-3 border-t neu-divider pt-3.5">
-                        {nextAgent && (
+                        {nextAgent && !hasProposal && (
                           <div className="flex items-center gap-1.5 font-mono text-[11px] text-neu-secondary">
                             <GitBranch className="h-3.5 w-3.5 text-neu-emerald" />
                             <span>
@@ -601,7 +661,7 @@ export function GroupChatView({ role,
                           <button
                             type="button"
                             disabled={busy}
-                            onClick={() => handleAction(msg.task_id, 'approve')}
+                            onClick={() => void handleAction(msg, 'approve')}
                             className="neu-btn-sm flex flex-1 items-center justify-center gap-2 rounded-xl px-3.5 py-2.5 font-mono text-xs font-semibold text-neu-emerald sm:flex-none"
                           >
                             <span className="led-emerald h-1.5 w-1.5 rounded-full" />
@@ -637,7 +697,7 @@ export function GroupChatView({ role,
                           <button
                             type="button"
                             disabled={busy}
-                            onClick={() => handleAction(msg.task_id, 'reject')}
+                            onClick={() => void handleAction(msg, 'reject')}
                             className="neu-btn-sm flex items-center justify-center gap-2 rounded-xl px-3.5 py-2.5 font-mono text-xs font-semibold text-neu-rose"
                           >
                             <span className="led-rose h-1.5 w-1.5 rounded-full" />
@@ -651,13 +711,14 @@ export function GroupChatView({ role,
                         </div>
 
                         {revisingTaskId === msg.task_id && (
-                          <div className="flex gap-2.5 pt-1">
+                          <div className="flex flex-wrap gap-2.5 pt-1 sm:flex-nowrap">
                             <input
                               type="text"
                               value={feedbackDraft}
-                              onChange={(e) => setFeedbackDraft(e.target.value)}
+                              onChange={(e) => updateFeedback(msg.task_id, e.target.value)}
                               placeholder="Tulis catatan revisi untuk agen..."
-                              disabled={busy}
+                              aria-label="Catatan revisi"
+                              disabled={!!busyAction}
                               className="neu-input w-full rounded-xl px-3.5 py-2.5 text-xs"
                               autoFocus
                             />
@@ -670,7 +731,7 @@ export function GroupChatView({ role,
                                   : 'Kirim ulang tugas dengan revisi'
                               }
                               onClick={() =>
-                                handleAction(msg.task_id, 'revise', feedbackDraft.trim())
+                                void handleAction(msg, 'revise', feedbackDraft.trim())
                               }
                               className="neu-btn-sm flex shrink-0 items-center gap-1.5 rounded-xl px-4 py-2.5 font-mono text-xs font-semibold text-neu-amber"
                             >
@@ -685,7 +746,7 @@ export function GroupChatView({ role,
                     )}
                   </div>
                 </div>
-              </div>
+              </article>
             );
           })
         )}
@@ -696,26 +757,28 @@ export function GroupChatView({ role,
       <div className="border-t neu-divider bg-neu px-4 py-3.5 sm:px-6">
         {/* Agent Selector Pills */}
         <div className="mb-3 flex items-center gap-2 overflow-x-auto py-1">
-          {agents.length === 0 ? (
+          {activeAgents.length === 0 ? (
             <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-neu-amber">
-              <span>Belum ada agen di divisi ini. Buat agen dulu di menu Agen AI.</span>
-              <button
+              <span>Belum ada agen aktif di divisi ini.</span>
+              {role === 'admin' && <button
                 type="button"
-                hidden={role!=="admin"} onClick={onNavigateToAgents}
+                onClick={onNavigateToAgents}
                 className="inline-flex cursor-pointer items-center gap-1 font-semibold text-neu-accent underline decoration-dotted underline-offset-4 hover:text-neu-primary"
               >
                 <span>Buka Agen AI</span>
                 <ArrowRight className="h-3.5 w-3.5" />
-              </button>
+              </button>}
             </div>
           ) : (
-            agents.map((agent) => {
+            activeAgents.map((agent) => {
               const active = agent.id === selectedAgentId;
               return (
                 <button
                   key={agent.id}
                   type="button"
-                  onClick={() => setSelectedAgentId(agent.id)}
+                  disabled={sending}
+                  aria-pressed={active}
+                  onClick={() => updateDraft({ agentId: agent.id })}
                   className={`neu-btn-sm flex shrink-0 items-center gap-2 rounded-full px-3 py-1.5 font-mono text-xs font-medium ${
                     active ? 'neu-pressed text-neu-primary' : 'text-neu-secondary hover:text-neu-primary'
                   }`}
@@ -746,22 +809,24 @@ export function GroupChatView({ role,
             <textarea
               rows={2}
               value={payloadText}
-              onChange={(e) => setPayloadText(e.target.value)}
+              onChange={(e) => updateDraft({ payloadText: e.target.value })}
+              aria-label="Data tambahan JSON"
+              disabled={sending}
               placeholder='{"priority": "high"}'
               className="neu-input w-full rounded-xl px-3.5 py-2.5 font-mono text-xs"
             />
-            {payloadError && (
-              <p className="mt-1.5 font-mono text-[11px] text-neu-rose">{payloadError}</p>
-            )}
           </div>
         )}
+        {commandError && <p role="alert" className="mb-2 break-words text-xs text-neu-rose">{commandError}</p>}
 
         {/* Inset Command Input Bar + Tactile Send */}
         <form onSubmit={handleSubmit} className="flex items-end gap-2.5">
           <button
             type="button"
-            disabled={!selectedAgentId}
-            onClick={() => setShowPayload((v) => !v)}
+            disabled={!selectedAgentId || sending}
+            onClick={() => updateDraft({ showPayload: !showPayload })}
+            aria-label="Data tambahan"
+            aria-expanded={showPayload}
             title={
               !selectedAgentId
                 ? 'Buat agen di divisi ini terlebih dahulu'
@@ -779,9 +844,9 @@ export function GroupChatView({ role,
           <textarea
             rows={1}
             value={instruction}
-            onChange={(e) => setInstruction(e.target.value)}
+            onChange={(e) => updateDraft({ instruction: e.target.value })}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 handleSubmit();
               }
@@ -792,8 +857,9 @@ export function GroupChatView({ role,
                 ? `Tulis perintah untuk @${agentMap.get(selectedAgentId)?.name ?? 'agen'}...`
                 : 'Buat agen di divisi ini terlebih dahulu...'
             }
-            disabled={!selectedAgentId}
-            className="neu-input max-h-28 min-h-[44px] flex-1 resize-none rounded-2xl px-4 py-2.5 text-sm"
+            disabled={sending}
+            aria-label="Perintah"
+            className="neu-input max-h-28 min-h-[44px] min-w-0 flex-1 resize-none rounded-2xl px-4 py-2.5 text-sm"
           />
 
           <button
@@ -823,7 +889,7 @@ export function GroupChatView({ role,
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div
             className="fixed inset-0 bg-black/60 backdrop-blur-[2px]"
-            onClick={() => setPreviewModal(null)}
+            onClick={closePreview}
           />
           <div
             role="dialog"
@@ -850,7 +916,7 @@ export function GroupChatView({ role,
                 )}
                 <button
                   type="button"
-                  onClick={() => setPreviewModal(null)}
+                  onClick={closePreview}
                   className="neu-btn-sm flex h-8 w-8 items-center justify-center rounded-lg text-neu-secondary hover:text-neu-primary"
                   aria-label="Tutup pratinjau"
                 >

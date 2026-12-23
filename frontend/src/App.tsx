@@ -1,6 +1,6 @@
 import { Operations } from './components/Operations';
 import { Workflow } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -9,18 +9,18 @@ import {
   Home,
   Menu,
   Moon,
+  PanelRight,
   Sliders,
   Sun,
   Terminal,
   X,
 } from 'lucide-react';
-import { api, getApiBaseUrl, setApiBaseUrl } from './lib/api';
+import { api, errorMessage, getApiBaseUrl, setApiBaseUrl } from './lib/api';
 import { DEFAULT_TOOLS, mockApi } from './lib/mockStore';
 import { formatUsd } from './lib/format';
+import { useDivisionFeed } from './lib/useDivisionFeed';
 import type {
-  Agent,
   AvailableTool,
-  ChatMessageTask,
   CreateAgentPayload,
   CreateDivisionPayload,
   CreateProviderPayload,
@@ -28,8 +28,7 @@ import type {
   LlmProvider,
   NotificationSettings,
   SendCommandPayload,
-  TaskActionType,
-  TaskArtifact,
+  TaskActionPayload,
   TestLlmPayload,
   UpdateAgentPayload,
   UpdateProviderPayload,
@@ -46,77 +45,79 @@ import { Account, type User } from './components/Access';
 import { ContextRail } from './components/ContextRail';
 
 export function App({user}: {user: User}) {
+  const [demoMode, setDemoMode] = useState(false);
+  const apiBaseUrl = getApiBaseUrl();
+  const source = JSON.stringify([user.id, apiBaseUrl, demoMode]);
+  return <Workspace key={source} user={user} demoMode={demoMode} setDemoMode={setDemoMode}
+    apiBaseUrlState={apiBaseUrl} source={source} />;
+}
+
+function Workspace({ user, demoMode, setDemoMode, apiBaseUrlState, source }: {
+  user: User;
+  demoMode: boolean;
+  setDemoMode: (next: boolean) => void;
+  apiBaseUrlState: string;
+  source: string;
+}) {
   const admin = user.role === 'admin';
+  const backend = demoMode ? mockApi : api;
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = localStorage.getItem('acc_theme');
     return saved === 'dark' ? 'dark' : 'light';
   });
-  const [demoMode, setDemoMode] = useState(false);
   const [healthStatus, setHealthStatus] = useState<'online' | 'offline' | 'checking'>('checking');
-  const [apiBaseUrlState, setApiBaseUrlState] = useState(getApiBaseUrl());
 
   const [activeView, setActiveView] = useState<AppView>('chat');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [contextOpen, setContextOpen] = useState(false);
 
   const [divisions, setDivisions] = useState<Division[]>([]);
   const [selectedDivisionId, setSelectedDivisionId] = useState<string | null>(null);
   const [providers, setProviders] = useState<LlmProvider[]>([]);
   const [availableTools, setAvailableTools] = useState<AvailableTool[]>(DEFAULT_TOOLS);
-  const [agents, setAgents] = useState<Agent[]>([]);
-  const [messages, setMessages] = useState<ChatMessageTask[]>([]);
-  const [artifactsByTask, setArtifactsByTask] = useState<Record<string, TaskArtifact[]>>({});
+  const { agents, messages, artifacts: artifactsByTask, loading: loadingFeed, error: feedError,
+    refresh: refreshFeed, applyTask } = useDivisionFeed(selectedDivisionId, demoMode, source);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
 
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifSettings, setNotifSettings] = useState<NotificationSettings | null>(null);
   const [loadingSettings, setLoadingSettings] = useState(false);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
 
-  const [loadingFeed, setLoadingFeed] = useState(false);
   const [loadingUsage, setLoadingUsage] = useState(false);
   const [toast, setToast] = useState<{
     message: string;
     tone: 'success' | 'error' | 'info';
   } | null>(null);
+  const bootstrapRequest = useRef(0);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const showToast = useCallback(
     (message: string, tone: 'success' | 'error' | 'info' = 'info') => {
       setToast({ message, tone });
-      setTimeout(() => {
-        setToast((curr) => (curr?.message === message ? null : curr));
-      }, 3600);
+      clearTimeout(toastTimer.current);
+      toastTimer.current = setTimeout(() => setToast(null), 4500);
     },
     [],
   );
 
   const loadBootstrap = useCallback(async () => {
+    const request = ++bootstrapRequest.current;
     try {
-      if (demoMode) {
-        const [divs, provs, summary, tools] = await Promise.all([
-          mockApi.getDivisions(),
-          mockApi.getProviders(),
-          mockApi.getUsageSummary(),
-          mockApi.getTools(),
-        ]);
-        setDivisions(divs);
-        setProviders(provs);
-        setUsage(summary);
-        setAvailableTools(tools.length > 0 ? tools : DEFAULT_TOOLS);
-        setSelectedDivisionId((curr) =>
-          curr && divs.some((d) => d.id === curr) ? curr : (divs[0]?.id ?? null),
-        );
-        return;
+      if (!demoMode) {
+        setHealthStatus('checking');
+        await api.health();
+        if (bootstrapRequest.current !== request) return;
       }
 
-      setHealthStatus('checking');
-      await api.health();
-      setHealthStatus('online');
-
       const [divs, provs, summary, tools] = await Promise.all([
-        api.getDivisions(),
-        admin ? api.getProviders() : Promise.resolve([]),
-        api.getUsageSummary().catch(() => null),
-        api.getTools().catch(() => DEFAULT_TOOLS),
+        backend.getDivisions(),
+        admin ? backend.getProviders() : Promise.resolve([]),
+        backend.getUsageSummary().catch(() => null),
+        backend.getTools().catch(() => DEFAULT_TOOLS),
       ]);
+      if (bootstrapRequest.current !== request) return;
+      setHealthStatus('online');
       setDivisions(divs);
       setProviders(provs);
       if (summary) setUsage(summary);
@@ -125,70 +126,13 @@ export function App({user}: {user: User}) {
         curr && divs.some((d) => d.id === curr) ? curr : (divs[0]?.id ?? null),
       );
     } catch {
-      setHealthStatus('offline');
+      if (bootstrapRequest.current === request) setHealthStatus('offline');
     }
-  }, [demoMode]);
+  }, [admin, backend, demoMode]);
 
-  const loadArtifactsForMessages = useCallback(
-    async (taskList: ChatMessageTask[]) => {
-      const eligible = taskList.filter(
-        (m) =>
-          m.status === 'waiting_approval' ||
-          m.status === 'approved' ||
-          m.status === 'rejected' ||
-          m.status === 'failed',
-      );
-      if (eligible.length === 0) {
-        setArtifactsByTask({});
-        return;
-      }
-      const entries = await Promise.all(
-        eligible.map(async (m) => {
-          try {
-            const list = demoMode
-              ? await mockApi.getTaskArtifacts(m.task_id)
-              : await api.getTaskArtifacts(m.task_id);
-            return [m.task_id, list] as const;
-          } catch {
-            return [m.task_id, [] as TaskArtifact[]] as const;
-          }
-        }),
-      );
-      setArtifactsByTask(Object.fromEntries(entries));
-    },
-    [demoMode],
-  );
-
-  const loadDivisionData = useCallback(
-    async (divisionId: string, notifySync = false) => {
-      setLoadingFeed(true);
-      try {
-        if (demoMode) {
-          const [divAgents, divMessages] = await Promise.all([
-            mockApi.getAgents(divisionId),
-            mockApi.getDivisionMessages(divisionId),
-          ]);
-          setAgents(divAgents);
-          setMessages(divMessages);
-          void loadArtifactsForMessages(divMessages);
-        } else {
-          const [divAgents, divMessages] = await Promise.all([
-            api.getAgents(divisionId),
-            api.getDivisionMessages(divisionId),
-          ]);
-          setAgents(divAgents);
-          setMessages(divMessages);
-          void loadArtifactsForMessages(divMessages);
-        }
-        if (notifySync) showToast('Data berhasil disegarkan', 'success');
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Gagal memuat data divisi', 'error');
-      } finally {
-        setLoadingFeed(false);
-      }
-    },
-    [demoMode, showToast, loadArtifactsForMessages],
-  );
+  const refreshDivision = useCallback(async () => {
+    if (await refreshFeed({ full: true })) showToast('Data berhasil disegarkan', 'success');
+  }, [refreshFeed, showToast]);
 
   const loadUsage = useCallback(async (notifySync = false) => {
     setLoadingUsage(true);
@@ -217,96 +161,83 @@ export function App({user}: {user: User}) {
 
 
   useEffect(() => {
-    loadBootstrap();
-  }, [loadBootstrap, apiBaseUrlState]);
+    void loadBootstrap();
+    return () => { bootstrapRequest.current++; };
+  }, [loadBootstrap]);
 
   useEffect(() => {
-    if (selectedDivisionId) {
-      loadDivisionData(selectedDivisionId);
-    } else {
-      setAgents([]);
-      setMessages([]);
-    }
-  }, [selectedDivisionId, loadDivisionData]);
+    return () => clearTimeout(toastTimer.current);
+  }, []);
 
-  // Auto-poll messages & divisions every 4s in Live Chat mode
   useEffect(() => {
-    if (demoMode || healthStatus !== 'online' || !selectedDivisionId || activeView !== 'chat') {
-      return;
-    }
-    const timer = setInterval(async () => {
-      try {
-        const [divMessages, divs] = await Promise.all([
-          api.getDivisionMessages(selectedDivisionId),
-          api.getDivisions(),
-        ]);
-        setMessages(divMessages);
-        setDivisions(divs);
-        void loadArtifactsForMessages(divMessages);
-      } catch {
-        // Ignore transient poll failures
-      }
+    if (selectedDivisionId && healthStatus === 'online') void refreshFeed({ full: true });
+  }, [healthStatus, selectedDivisionId, refreshFeed]);
+
+  useEffect(() => {
+    if (healthStatus !== 'online' || !selectedDivisionId || activeView !== 'chat') return;
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') void refreshFeed({ poll: true });
     }, 4000);
     return () => clearInterval(timer);
-  }, [demoMode, healthStatus, selectedDivisionId, activeView, loadArtifactsForMessages]);
+  }, [healthStatus, selectedDivisionId, activeView, refreshFeed]);
+
+  useEffect(() => {
+    if (!demoMode && healthStatus !== 'online') return;
+    const controller = new AbortController();
+    let busy = false;
+    const timer = setInterval(async () => {
+      if (busy || document.visibilityState !== 'visible') return;
+      busy = true;
+      try {
+        const updated = await backend.getDivisions(controller.signal);
+        if (!controller.signal.aborted) setDivisions(updated);
+      } catch {
+        // Pertahankan daftar divisi saat penyegaran berkala gagal.
+      } finally {
+        busy = false;
+      }
+    }, 20_000);
+    return () => {
+      clearInterval(timer);
+      controller.abort();
+    };
+  }, [backend, demoMode, healthStatus]);
 
   const handleCreateDivision = async (payload: CreateDivisionPayload) => {
     try {
-      const created = demoMode
-        ? await mockApi.createDivision(payload)
-        : await api.createDivision(payload);
-      const divs = demoMode ? await mockApi.getDivisions() : await api.getDivisions();
-      setDivisions(divs);
+      const created = await backend.createDivision(payload);
+      setDivisions((current) => [...current.filter((division) => division.id !== created.id), created]);
       setSelectedDivisionId(created.id);
       showToast(`Divisi "${created.name}" berhasil dibuat`, 'success');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal membuat divisi', 'error');
+      showToast(errorMessage(err, 'Gagal membuat divisi'), 'error');
+      throw err;
     }
   };
 
-  const handleSendCommand = async (payload: SendCommandPayload) => {
-    if (!selectedDivisionId) return;
-    try {
-      if (demoMode) {
-        await mockApi.sendCommand(selectedDivisionId, payload);
-      } else {
-        await api.sendCommand(selectedDivisionId, payload);
-      }
-      await loadDivisionData(selectedDivisionId);
-      const divs = demoMode ? await mockApi.getDivisions() : await api.getDivisions();
-      setDivisions(divs);
-      showToast('Perintah masuk antrean', 'success');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal mengirim perintah', 'error');
+  const handleSendCommand = async (payload: SendCommandPayload, idempotencyKey: string) => {
+    if (!selectedDivisionId || user.role === 'viewer') throw new Error('Pengiriman tidak diizinkan');
+    const task = await backend.sendCommand(selectedDivisionId, payload, idempotencyKey);
+    if (!task?.id || task.division_id !== selectedDivisionId) {
+      throw new Error('Respons perintah tidak lengkap. Coba kirim lagi dengan isi yang sama.');
     }
+    applyTask(task, true);
+    showToast('Perintah diterima', 'success');
+    void refreshFeed();
   };
 
-  const handleTaskAction = async (
-    taskId: string,
-    action: TaskActionType,
-    feedback?: string,
-  ) => {
-    if (!selectedDivisionId) return;
-    try {
-      if (demoMode) {
-        await mockApi.performTaskAction(taskId, { action, feedback });
-      } else {
-        await api.performTaskAction(taskId, { action, feedback });
-      }
-      await loadDivisionData(selectedDivisionId);
-      const divs = demoMode ? await mockApi.getDivisions() : await api.getDivisions();
-      setDivisions(divs);
-      showToast(
-        action === 'approve'
-          ? 'Tugas disetujui'
-          : action === 'revise'
-            ? 'Revisi dikirim ulang ke antrean'
-            : 'Tugas ditolak',
-        action === 'reject' ? 'info' : 'success',
-      );
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal memproses tindakan', 'error');
-    }
+  const handleTaskAction = async (taskId: string, payload: TaskActionPayload) => {
+    if (!selectedDivisionId || user.role === 'viewer') throw new Error('Keputusan tidak diizinkan');
+    const task = await backend.performTaskAction(taskId, payload);
+    applyTask(task);
+    showToast(
+      payload.action === 'revise' ? 'Revisi masuk antrean'
+        : payload.action === 'reject' ? 'Tugas ditolak'
+          : payload.proposal_id ? 'Aksi disetujui dan masuk antrean'
+            : 'Hasil tugas disetujui',
+      'success',
+    );
+    void refreshFeed();
   };
 
   const handleCreateAgent = async (payload: CreateAgentPayload) => {
@@ -316,10 +247,11 @@ export function App({user}: {user: User}) {
       } else {
         await api.createAgent(payload);
       }
-      if (selectedDivisionId) await loadDivisionData(selectedDivisionId);
+      if (selectedDivisionId) await refreshFeed({ full: true });
       showToast(`Agen @${payload.name} berhasil dibuat`, 'success');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal membuat agen', 'error');
+      showToast(errorMessage(err, 'Gagal membuat agen'), 'error');
+      throw err;
     }
   };
 
@@ -330,56 +262,43 @@ export function App({user}: {user: User}) {
       } else {
         await api.updateAgent(id, payload);
       }
-      if (selectedDivisionId) await loadDivisionData(selectedDivisionId);
+      if (selectedDivisionId) await refreshFeed({ full: true });
       showToast('Pengaturan agen diperbarui', 'success');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal memperbarui agen', 'error');
+      showToast(errorMessage(err, 'Gagal memperbarui agen'), 'error');
+      throw err;
     }
   };
 
   const handleCreateProvider = async (payload: CreateProviderPayload) => {
     try {
-      if (demoMode) {
-        await mockApi.createProvider(payload);
-      } else {
-        await api.createProvider(payload);
-      }
-      const provs = demoMode ? await mockApi.getProviders() : await api.getProviders();
-      setProviders(provs);
+      const created = await backend.createProvider(payload);
+      setProviders((current) => [...current.filter((provider) => provider.id !== created.id), created]);
       showToast(`Provider "${payload.name}" berhasil disimpan`, 'success');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal menambahkan provider', 'error');
+      showToast(errorMessage(err, 'Gagal menambahkan provider'), 'error');
+      throw err;
     }
   };
 
   const handleUpdateProvider = async (id: string, payload: UpdateProviderPayload) => {
     try {
-      if (demoMode) {
-        await mockApi.updateProvider(id, payload);
-      } else {
-        await api.updateProvider(id, payload);
-      }
-      const provs = demoMode ? await mockApi.getProviders() : await api.getProviders();
-      setProviders(provs);
+      const updated = await backend.updateProvider(id, payload);
+      setProviders((current) => current.map((provider) => provider.id === id ? updated : provider));
       showToast(
         payload.api_key ? 'API Key berhasil diganti' : 'Provider berhasil diperbarui',
         'success',
       );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal memperbarui provider', 'error');
+      showToast(errorMessage(err, 'Gagal memperbarui provider'), 'error');
       throw err;
     }
   };
 
   const handleDeleteProvider = async (id: string) => {
     try {
-      if (demoMode) {
-        await mockApi.deleteProvider(id);
-      } else {
-        await api.deleteProvider(id);
-      }
-      const provs = demoMode ? await mockApi.getProviders() : await api.getProviders();
-      setProviders(provs);
+      await backend.deleteProvider(id);
+      setProviders((current) => current.filter((provider) => provider.id !== id));
       showToast('Provider dihapus', 'info');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal menghapus provider', 'error');
@@ -398,36 +317,31 @@ export function App({user}: {user: User}) {
   };
 
   const handleOpenNotifications = async () => {
+    if (!admin) return;
     setNotifOpen(true);
     setLoadingSettings(true);
+    setSettingsError(null);
     try {
-      const data = demoMode ? await mockApi.getSettings() : await api.getSettings();
-      setNotifSettings(data);
-    } catch {
-      setNotifSettings({
-        telegram_bot_token_masked: null,
-        telegram_chat_id: '',
-        notification_webhook_url: '',
-      });
+      setNotifSettings(await backend.getSettings());
+    } catch (error) {
+      setSettingsError(errorMessage(error, 'Gagal memuat pengaturan notifikasi'));
     } finally {
       setLoadingSettings(false);
     }
   };
 
   const handleSaveNotifications = async (payload: UpdateSettingsPayload) => {
-    try {
-      const saved = demoMode
-        ? await mockApi.updateSettings(payload)
-        : await api.updateSettings(payload);
-      setNotifSettings(saved);
-      showToast('Pengaturan notifikasi tersimpan', 'success');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal menyimpan pengaturan notifikasi', 'error');
-      throw err;
-    }
+    if (!admin) throw new Error('Pengaturan hanya tersedia untuk admin');
+    setNotifSettings(await backend.updateSettings(payload));
+    showToast('Pengaturan notifikasi tersimpan', 'success');
   };
 
-  const selectedDivision = divisions.find((d) => d.id === selectedDivisionId) ?? null;
+  const displayedDivisions = loadingFeed || feedError ? divisions : divisions.map((division) =>
+    division.id === selectedDivisionId
+      ? { ...division, pending_approvals_count: messages.filter((message) => message.status === 'waiting_approval').length }
+      : division,
+  );
+  const selectedDivision = displayedDivisions.find((d) => d.id === selectedDivisionId) ?? null;
 
   const mobileTabs: { id: AppView; label: string; title: string; icon: typeof Terminal }[] = [
     { id: 'chat', label: 'Chat', title: 'Ruang Chat', icon: Terminal },
@@ -463,7 +377,7 @@ export function App({user}: {user: User}) {
   return (
     <div className="app-shell flex h-dvh w-full overflow-hidden bg-neu text-neu-primary">
       <DivisionSidebar admin={admin}
-        divisions={divisions}
+        divisions={displayedDivisions}
         selectedDivisionId={selectedDivisionId}
         activeView={activeView}
         demoMode={demoMode}
@@ -481,8 +395,6 @@ export function App({user}: {user: User}) {
         onUpdateApiBaseUrl={(url) => {
           setApiBaseUrl(url);
           window.location.reload();
-          setApiBaseUrlState(url);
-          setDemoMode(false);
         }}
       />
 
@@ -518,7 +430,13 @@ export function App({user}: {user: User}) {
           </div>
 
           {/* Raised Neumorphic Top Status Pill */}
-          <div className="neu-raised-sm flex shrink-0 items-center gap-2 rounded-full px-3 py-1.5 sm:gap-2.5">
+          <div className="neu-raised-sm flex shrink-0 items-center gap-1.5 rounded-full px-2 py-1.5 sm:gap-2.5 sm:px-3">
+            <button type="button"
+              className="neu-btn-sm flex h-6 w-6 items-center justify-center rounded-full text-neu-secondary xl:hidden"
+              onClick={() => setContextOpen(true)} aria-expanded={contextOpen}
+              aria-controls="division-context" aria-label="Buka panel konteks">
+              <PanelRight className="h-3.5 w-3.5" />
+            </button>
             {/* Static API Online/Offline LED */}
             <div
               className="flex cursor-default select-none items-center gap-1.5 font-mono text-[11px] text-neu-secondary"
@@ -540,7 +458,7 @@ export function App({user}: {user: User}) {
                 }`}
               />
               <span className="hidden sm:inline">
-                {healthStatus === 'online'
+                {demoMode ? 'Demo' : healthStatus === 'online'
                   ? 'Server Aktif'
                   : healthStatus === 'checking'
                     ? 'Menghubungkan'
@@ -577,7 +495,7 @@ export function App({user}: {user: User}) {
 
             {/* Static Today's Cost Meter in JetBrains Mono */}
             <div
-              className="cursor-default select-none font-mono text-xs font-semibold text-neu-primary"
+              className="app-header-cost cursor-default select-none font-mono text-xs font-semibold text-neu-primary"
               title="Perkiraan biaya AI hari ini"
             >
               {formatUsd(todayCost)}
@@ -589,9 +507,9 @@ export function App({user}: {user: User}) {
             <span className="h-3.5 w-px bg-neu-sep" />
 
             <Account user={user} />
-            <button
+            {admin && <button
               type="button"
-              hidden={!admin} onClick={handleOpenNotifications}
+              onClick={handleOpenNotifications}
               className={`neu-btn-sm flex h-6 w-6 items-center justify-center rounded-full text-neu-secondary hover:text-neu-primary ${
                 notifOpen ? 'neu-pressed text-neu-accent' : ''
               }`}
@@ -599,7 +517,7 @@ export function App({user}: {user: User}) {
               aria-label="Pengaturan Notifikasi HP"
             >
               <Bell className="h-3.5 w-3.5" />
-            </button>
+            </button>}
 
             {/* Tactile Light / Dark Mode Switch */}
             <button
@@ -666,20 +584,23 @@ export function App({user}: {user: User}) {
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <main className="app-main min-h-0 min-w-0 flex-1 overflow-hidden">
             {activeView === 'chat' && (
-              <GroupChatView role={user.role}
+              <GroupChatView key={selectedDivisionId ?? ''} role={user.role}
                 division={selectedDivision}
+                draftKey={`acc_command_draft_${source}/${selectedDivisionId ?? ''}`}
                 agents={agents}
                 messages={messages}
                 artifactsByTask={artifactsByTask}
                 loading={loadingFeed}
-                onRefresh={() => selectedDivisionId && loadDivisionData(selectedDivisionId, true)}
+                feedError={feedError}
+                onRefresh={refreshDivision}
+                onConflict={() => refreshFeed()}
                 onSendCommand={handleSendCommand}
                 onTaskAction={handleTaskAction}
                 onNavigateToAgents={() => setActiveView('agents')}
                 onNotify={showToast}
               />
             )}
-            {activeView === 'agents' && (
+            {admin && activeView === 'agents' && (
               <AgentsView
                 division={selectedDivision}
                 agents={agents}
@@ -690,7 +611,7 @@ export function App({user}: {user: User}) {
                 onNavigateToProviders={() => setActiveView('providers')}
               />
             )}
-            {activeView === 'providers' && (
+            {admin && activeView === 'providers' && (
               <ProvidersView
                 providers={providers}
                 onCreateProvider={handleCreateProvider}
@@ -703,7 +624,7 @@ export function App({user}: {user: User}) {
               ? <p className="p-5">Matikan mode demo untuk mengelola divisi.</p>
               : <Operations key={selectedDivisionId} division={selectedDivision} refresh={async () => {
                 await loadBootstrap();
-                if (selectedDivisionId) await loadDivisionData(selectedDivisionId);
+                if (selectedDivisionId) await refreshFeed({ full: true });
               }} />)}
             {activeView === 'finops' && (
               <FinOpsView
@@ -716,14 +637,16 @@ export function App({user}: {user: User}) {
 
           <ContextRail
             division={selectedDivision}
-            divisions={divisions}
+            divisions={displayedDivisions}
             agents={agents}
             providers={providers}
             messages={messages}
             artifactsByTask={artifactsByTask}
             usage={usage}
-            onSelectChat={() => setActiveView('chat')}
-            onSelectFinOps={() => setActiveView('finops')}
+            compactOpen={contextOpen}
+            onCloseCompact={() => setContextOpen(false)}
+            onSelectChat={() => { setActiveView('chat'); setContextOpen(false); }}
+            onSelectFinOps={() => { setActiveView('finops'); setContextOpen(false); }}
           />
         </div>
 
@@ -752,9 +675,11 @@ export function App({user}: {user: User}) {
 
       {/* Pengaturan Notifikasi HP Modal */}
       <NotificationsModal
-        open={notifOpen}
+        open={admin && notifOpen}
         loading={loadingSettings}
         settings={notifSettings}
+        loadError={settingsError}
+        onRetry={handleOpenNotifications}
         onClose={() => setNotifOpen(false)}
         onSave={handleSaveNotifications}
       />
@@ -774,7 +699,7 @@ export function App({user}: {user: User}) {
                   : 'led-cyan'
             }`}
           />
-          <span className="truncate">{toast.message}</span>
+          <span className="min-w-0 break-words">{toast.message}</span>
           <button
             type="button"
             onClick={() => setToast(null)}

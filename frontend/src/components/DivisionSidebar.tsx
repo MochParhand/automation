@@ -56,7 +56,7 @@ export function DivisionSidebar({ admin,
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!divName.trim()) return;
+    if (!admin || !divName.trim() || creating) return;
     setCreating(true);
     try {
       await onCreateDivision({
@@ -67,6 +67,8 @@ export function DivisionSidebar({ admin,
       setDivName('');
       setDivBudget('100');
       setShowNewDiv(false);
+    } catch {
+      // App menampilkan kegagalan. Biarkan formulir terbuka.
     } finally {
       setCreating(false);
     }
@@ -199,20 +201,20 @@ export function DivisionSidebar({ admin,
           <span className="font-mono text-[10px] font-semibold uppercase tracking-widest text-neu-secondary">
             DIVISI
           </span>
-          <button
+          {admin && <button
             type="button"
-            hidden={!admin} onClick={() => setShowNewDiv((v) => !v)}
+            onClick={() => setShowNewDiv((v) => !v)}
             className={`neu-btn-sm flex items-center gap-1 rounded-lg px-2 py-1 font-mono text-[10px] font-medium text-neu-primary ${
               showNewDiv ? 'neu-pressed text-neu-accent' : ''
             }`}
           >
             <Plus className="h-3 w-3" />
             Tambah
-          </button>
+          </button>}
         </div>
 
         {/* New Division Inset Panel */}
-        {showNewDiv && (
+        {admin && showNewDiv && (
           <form onSubmit={handleCreate} className="neu-inset mb-4 space-y-2.5 rounded-2xl p-3">
             <input
               type="text"
@@ -248,7 +250,7 @@ export function DivisionSidebar({ admin,
         <div className="space-y-2.5">
           {divisions.length === 0 ? (
             <div className="neu-inset rounded-2xl px-3 py-5 text-center text-xs text-neu-secondary">
-              Belum ada divisi. Klik Tambah di atas.
+              {admin ? 'Belum ada divisi. Klik Tambah di atas.' : 'Belum ada divisi yang tersedia.'}
             </div>
           ) : (
             divisions.map((div) => {

@@ -75,7 +75,7 @@ export function ProvidersView({
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !modelName.trim()) return;
+    if (!name.trim() || !modelName.trim() || saving) return;
     setSaving(true);
     try {
       const payload: CreateProviderPayload = {
@@ -102,6 +102,8 @@ export function ProvidersView({
       setApiKeyEnvVar('');
       setShowAddKey(false);
       setShowAdvancedEnv(false);
+    } catch {
+      // App menampilkan kegagalan. Biarkan formulir terbuka.
     } finally {
       setSaving(false);
     }
@@ -123,6 +125,7 @@ export function ProvidersView({
 
   const handleUpdateKey = async (e: React.FormEvent, providerId: string) => {
     e.preventDefault();
+    if (updating) return;
     setUpdating(true);
     try {
       const payload: UpdateProviderPayload = {};

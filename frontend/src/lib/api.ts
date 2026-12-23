@@ -1,7 +1,7 @@
 import type {
   Agent,
   AvailableTool,
-  ChatMessageTask,
+  Message,
   CreateAgentPayload,
   CreateDivisionPayload,
   CreateProviderPayload,
@@ -10,6 +10,7 @@ import type {
   LlmProvider,
   NotificationSettings,
   SendCommandPayload,
+  Task,
   TaskActionPayload,
   TaskArtifact,
   TestLlmPayload,
@@ -39,60 +40,76 @@ export function sessionKey(): string {
 }
 
 export class ApiError extends Error {
-  status: number;
-  constructor(status: number, message: string) {
+  constructor(public readonly status: number, message: string, public readonly code?: string) {
     super(message);
-    this.status = status;
     this.name = 'ApiError';
   }
 }
 
 function authenticatedFetch(url: string, init?: RequestInit): Promise<Response> {
   const token = sessionStorage.getItem(sessionKey());
-  return fetch(url, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
+  const headers = new Headers(init?.headers);
+  if (init?.body) headers.set('Content-Type', 'application/json');
+  if (token && new URL(url, window.location.href).origin === new URL(apiBaseUrl, window.location.href).origin) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  return fetch(url, { ...init, headers });
 }
 
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await authenticatedFetch(`${apiBaseUrl}${path}`, init);
+  const key = sessionKey();
+  const token = sessionStorage.getItem(key);
+  const timeout = AbortSignal.timeout(15_000);
+  const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+  let res: Response;
+  let text: string;
+  try {
+    res = await authenticatedFetch(`${apiBaseUrl}${path}`, { ...init, signal });
+    text = await res.text();
+  } catch (error) {
+    if (init?.signal?.aborted) throw error;
+    if (timeout.aborted) throw new Error('Waktu tunggu server habis. Coba lagi.', { cause: error });
+    throw new Error('Server tidak dapat dijangkau. Periksa koneksi dan coba lagi.', { cause: error });
+  }
 
-  if (res.status === 401 && sessionStorage.getItem(sessionKey())) {
-    sessionStorage.removeItem(sessionKey());
+  if (res.status === 401 && token && key === sessionKey() && sessionStorage.getItem(key) === token) {
+    sessionStorage.removeItem(key);
     window.dispatchEvent(new Event('session-ended'));
   }
 
-  if (!res.ok) {
-    let message = `HTTP ${res.status}`;
+  if (res.ok) {
+    if (!text.trim()) return undefined as T;
     try {
-      const errBody = await res.json();
-      message = errBody.error || errBody.message || JSON.stringify(errBody);
-    } catch {
-      const text = await res.text().catch(() => '');
-      if (text) message = text;
+      return JSON.parse(text) as T;
+    } catch (error) {
+      throw new Error('Respons server tidak valid. Coba lagi.', { cause: error });
     }
-    throw new ApiError(res.status, message);
   }
 
-  if (res.status === 204) {
-    return undefined as T;
+  let body: unknown = text;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    // Error teks dan respons kosong memakai fallback di bawah.
   }
+  const fields = body && typeof body === 'object' ? body as Record<string, unknown> : {};
+  const detail = [fields.error, fields.message, body].find(
+    (value): value is string => typeof value === 'string' && Boolean(value.trim()),
+  );
+  const code = typeof fields.code === 'string' ? fields.code : undefined;
+  throw new ApiError(res.status, detail?.trim() || 'Permintaan gagal', code);
+}
 
-  const text = await res.text();
-  if (!text) return undefined as T;
-  return JSON.parse(text) as T;
+export function errorMessage(error: unknown, fallback: string): string {
+  if (error instanceof ApiError) return `${error.message} (HTTP ${error.status})`;
+  return error instanceof Error ? error.message : fallback;
 }
 
 export const api = {
   health: () => request<HealthResponse>('/health'),
 
   // Divisions
-  getDivisions: () => request<Division[]>('/divisions'),
+  getDivisions: (signal?: AbortSignal) => request<Division[]>('/divisions', { signal }),
   createDivision: (payload: CreateDivisionPayload) =>
     request<Division>('/divisions', {
       method: 'POST',
@@ -122,9 +139,9 @@ export const api = {
     }),
 
   // Agents
-  getAgents: (divisionId?: string) => {
+  getAgents: (divisionId?: string, signal?: AbortSignal) => {
     const query = divisionId ? `?division_id=${encodeURIComponent(divisionId)}` : '';
-    return request<Agent[]>(`/agents${query}`);
+    return request<Agent[]>(`/agents${query}`, { signal });
   },
   createAgent: (payload: CreateAgentPayload) =>
     request<Agent>('/agents', {
@@ -138,15 +155,16 @@ export const api = {
     }),
 
   // Messages / Commands / Actions
-  getDivisionMessages: (divisionId: string) =>
-    request<ChatMessageTask[]>(`/divisions/${divisionId}/messages`),
-  sendCommand: (divisionId: string, payload: SendCommandPayload) =>
-    request<ChatMessageTask>(`/divisions/${divisionId}/commands`, {
+  getDivisionMessages: (divisionId: string, signal?: AbortSignal) =>
+    request<Message[]>(`/divisions/${divisionId}/messages`, { signal }),
+  sendCommand: (divisionId: string, payload: SendCommandPayload, idempotencyKey: string) =>
+    request<Task>(`/divisions/${divisionId}/commands`, {
       method: 'POST',
+      headers: { 'Idempotency-Key': idempotencyKey },
       body: JSON.stringify(payload),
     }),
   performTaskAction: (taskId: string, payload: TaskActionPayload) =>
-    request<unknown>(`/tasks/${taskId}/action`, {
+    request<Task>(`/tasks/${taskId}/action`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -173,8 +191,8 @@ export const api = {
     }),
 
   // Task Artifacts (Phase 3)
-  getTaskArtifacts: (taskId: string) =>
-    request<TaskArtifact[]>(`/tasks/${encodeURIComponent(taskId)}/artifacts`),
+  getTaskArtifacts: (taskId: string, signal?: AbortSignal) =>
+    request<TaskArtifact[]>(`/tasks/${encodeURIComponent(taskId)}/artifacts`, { signal }),
   resolveArtifactUrl: (downloadUrl: string): string => {
     if (
       /^https?:\/\//i.test(downloadUrl) ||
@@ -195,8 +213,8 @@ export const api = {
     if (!res.ok) throw new ApiError(res.status, `Gagal memuat file (HTTP ${res.status})`);
     return res.text();
   },
-  fetchArtifactBlob: async (downloadUrl: string): Promise<Blob> => {
-    const res = await authenticatedFetch(api.resolveArtifactUrl(downloadUrl));
+  fetchArtifactBlob: async (downloadUrl: string, signal?: AbortSignal): Promise<Blob> => {
+    const res = await authenticatedFetch(api.resolveArtifactUrl(downloadUrl), { signal });
     if (!res.ok) throw new ApiError(res.status, `Gagal memuat file (HTTP ${res.status})`);
     return res.blob();
   },
