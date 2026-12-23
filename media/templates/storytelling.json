@@ -1,0 +1,39 @@
+{
+  "id": "storytelling",
+  "name": "Storytelling",
+  "description": "Template naratif sinematik dengan dissolve lembut dan musik latar atmosferik.",
+  "default_transition": "dissolve",
+  "transition_duration_sec": 0.45,
+  "default_motion": "zoom_out",
+  "colors": {
+    "backdrop": "#18181B",
+    "accent": "#A78BFA",
+    "title_text": "#FAF5FF",
+    "subtitle_primary": "#FFFFFF",
+    "subtitle_highlight": "#DDD6FE",
+    "subtitle_outline": "#09090B",
+    "subtitle_box": "&H7518181B"
+  },
+  "typography": {
+    "font_name": "DejaVu Sans",
+    "title_font_size": 66,
+    "subtitle_font_size": 54,
+    "subtitle_bold": true,
+    "subtitle_outline_width": 3
+  },
+  "audio": {
+    "bgm_volume": 0.18,
+    "ducking": true,
+    "fade_in_sec": 0.9,
+    "fade_out_sec": 1.0
+  },
+  "intro": {
+    "enabled": true,
+    "duration_sec": 2.0
+  },
+  "outro": {
+    "enabled": true,
+    "duration_sec": 2.0,
+    "cta_text": "Tulis pendapatmu tentang kisah ini"
+  }
+}

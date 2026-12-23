@@ -1,0 +1,17 @@
+services:
+  media-engine:
+    build:
+      context: ../..
+      dockerfile: docker/media/Dockerfile
+      args:
+        INSTALL_WHISPER: "false"
+    image: automation-content-factory-media:local
+    working_dir: /app
+    environment:
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - media_workspaces:/app/backend/workspaces
+    restart: "no"
+
+volumes:
+  media_workspaces:

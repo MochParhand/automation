@@ -1,0 +1,39 @@
+{
+  "id": "product_review",
+  "name": "Product Review",
+  "description": "Template ulasan produk dengan pan lateral, accent emerald, dan CTA penutup.",
+  "default_transition": "slideright",
+  "transition_duration_sec": 0.3,
+  "default_motion": "pan_left",
+  "colors": {
+    "backdrop": "#0F172A",
+    "accent": "#10B981",
+    "title_text": "#ECFDF5",
+    "subtitle_primary": "#FFFFFF",
+    "subtitle_highlight": "#6EE7B7",
+    "subtitle_outline": "#064E3B",
+    "subtitle_box": "&H88064E3B"
+  },
+  "typography": {
+    "font_name": "DejaVu Sans",
+    "title_font_size": 66,
+    "subtitle_font_size": 54,
+    "subtitle_bold": true,
+    "subtitle_outline_width": 3
+  },
+  "audio": {
+    "bgm_volume": 0.14,
+    "ducking": true,
+    "fade_in_sec": 0.5,
+    "fade_out_sec": 0.7
+  },
+  "intro": {
+    "enabled": true,
+    "duration_sec": 1.6
+  },
+  "outro": {
+    "enabled": true,
+    "duration_sec": 1.8,
+    "cta_text": "Cek detail lengkap di deskripsi"
+  }
+}

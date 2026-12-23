@@ -1,0 +1,39 @@
+{
+  "id": "educational",
+  "name": "Educational",
+  "description": "Template edukasi bersih dengan transisi halus, kontras tinggi, dan subtitle terstruktur.",
+  "default_transition": "fade",
+  "transition_duration_sec": 0.35,
+  "default_motion": "zoom_in",
+  "colors": {
+    "backdrop": "#0F172A",
+    "accent": "#38BDF8",
+    "title_text": "#FFFFFF",
+    "subtitle_primary": "#FFFFFF",
+    "subtitle_highlight": "#FACC15",
+    "subtitle_outline": "#0B0F19",
+    "subtitle_box": "&H880F172A"
+  },
+  "typography": {
+    "font_name": "DejaVu Sans",
+    "title_font_size": 68,
+    "subtitle_font_size": 56,
+    "subtitle_bold": true,
+    "subtitle_outline_width": 3
+  },
+  "audio": {
+    "bgm_volume": 0.14,
+    "ducking": true,
+    "fade_in_sec": 0.6,
+    "fade_out_sec": 0.8
+  },
+  "intro": {
+    "enabled": true,
+    "duration_sec": 1.8
+  },
+  "outro": {
+    "enabled": true,
+    "duration_sec": 1.8,
+    "cta_text": "Simpan & bagikan untuk materi berikutnya"
+  }
+}

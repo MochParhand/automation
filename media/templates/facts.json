@@ -1,0 +1,39 @@
+{
+  "id": "facts",
+  "name": "Facts",
+  "description": "Template fakta cepat dengan gerakan dinamis pan/zoom dan transisi wipe.",
+  "default_transition": "wipeleft",
+  "transition_duration_sec": 0.3,
+  "default_motion": "pan_right",
+  "colors": {
+    "backdrop": "#111827",
+    "accent": "#F59E0B",
+    "title_text": "#F9FAFB",
+    "subtitle_primary": "#FEF08A",
+    "subtitle_highlight": "#F59E0B",
+    "subtitle_outline": "#111827",
+    "subtitle_box": "&H90111827"
+  },
+  "typography": {
+    "font_name": "DejaVu Sans",
+    "title_font_size": 72,
+    "subtitle_font_size": 58,
+    "subtitle_bold": true,
+    "subtitle_outline_width": 3
+  },
+  "audio": {
+    "bgm_volume": 0.18,
+    "ducking": true,
+    "fade_in_sec": 0.4,
+    "fade_out_sec": 0.6
+  },
+  "intro": {
+    "enabled": false,
+    "duration_sec": 1.5
+  },
+  "outro": {
+    "enabled": false,
+    "duration_sec": 1.5,
+    "cta_text": "Fakta mana yang paling mengejutkan?"
+  }
+}

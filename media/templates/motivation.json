@@ -1,0 +1,39 @@
+{
+  "id": "motivation",
+  "name": "Motivation",
+  "description": "Template motivasi berenergi tinggi dengan penekanan subtitle tebal dan kontras kuat.",
+  "default_transition": "fade",
+  "transition_duration_sec": 0.35,
+  "default_motion": "zoom_in",
+  "colors": {
+    "backdrop": "#09090B",
+    "accent": "#EF4444",
+    "title_text": "#FFFFFF",
+    "subtitle_primary": "#FFFFFF",
+    "subtitle_highlight": "#FCA5A5",
+    "subtitle_outline": "#09090B",
+    "subtitle_box": "&H8509090B"
+  },
+  "typography": {
+    "font_name": "DejaVu Sans",
+    "title_font_size": 74,
+    "subtitle_font_size": 60,
+    "subtitle_bold": true,
+    "subtitle_outline_width": 4
+  },
+  "audio": {
+    "bgm_volume": 0.2,
+    "ducking": true,
+    "fade_in_sec": 0.5,
+    "fade_out_sec": 0.9
+  },
+  "intro": {
+    "enabled": false,
+    "duration_sec": 1.5
+  },
+  "outro": {
+    "enabled": true,
+    "duration_sec": 1.8,
+    "cta_text": "Mulai hari ini, bukan besok"
+  }
+}

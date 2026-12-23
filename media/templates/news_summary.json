@@ -1,0 +1,39 @@
+{
+  "id": "news_summary",
+  "name": "News Summary",
+  "description": "Template ringkasan berita cepat bergaya editorial dengan kontras biru-merah dan transisi tegas.",
+  "default_transition": "slideleft",
+  "transition_duration_sec": 0.25,
+  "default_motion": "static",
+  "colors": {
+    "backdrop": "#0A192F",
+    "accent": "#E11D48",
+    "title_text": "#FFFFFF",
+    "subtitle_primary": "#F8FAFC",
+    "subtitle_highlight": "#FDA4AF",
+    "subtitle_outline": "#0A192F",
+    "subtitle_box": "&H950A192F"
+  },
+  "typography": {
+    "font_name": "DejaVu Sans",
+    "title_font_size": 68,
+    "subtitle_font_size": 54,
+    "subtitle_bold": true,
+    "subtitle_outline_width": 3
+  },
+  "audio": {
+    "bgm_volume": 0.12,
+    "ducking": true,
+    "fade_in_sec": 0.3,
+    "fade_out_sec": 0.5
+  },
+  "intro": {
+    "enabled": true,
+    "duration_sec": 1.5
+  },
+  "outro": {
+    "enabled": false,
+    "duration_sec": 1.5,
+    "cta_text": "Ikuti pembaruan berita harian"
+  }
+}
