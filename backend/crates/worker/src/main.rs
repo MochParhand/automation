@@ -2,8 +2,8 @@ use shared::db;
 use std::{env, time::Duration};
 use tokio_cron_scheduler::{Job, JobScheduler};
 use worker::{
-    claim_next_task, enqueue_scheduled, execute_claimed_task, fail_task_fenced, StaleClaimError,
-    WorkerConfig,
+    claim_next_task, enqueue_scheduled, execute_claimed_task, fail_task_fenced, is_content_task,
+    StaleClaimError, WorkerConfig,
 };
 
 #[tokio::main]
@@ -52,7 +52,7 @@ async fn main() -> anyhow::Result<()> {
                     match fail_task_fenced(&pool, task.id, task.claim_token, &error.to_string())
                         .await
                     {
-                        Ok(true) => {
+                        Ok(true) if matches!(is_content_task(&pool, task.id).await, Ok(false)) => {
                             worker::notifications::notify(
                                 pool.clone(),
                                 task,
@@ -60,6 +60,7 @@ async fn main() -> anyhow::Result<()> {
                                 "Task execution failed".into(),
                             );
                         }
+                        Ok(true) => {}
                         Ok(false) => {
                             tracing::warn!(task_id=%task.id, "skipped fail_task because claim changed");
                         }

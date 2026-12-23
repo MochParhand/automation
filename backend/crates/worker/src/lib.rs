@@ -1,3 +1,4 @@
+mod content_factory;
 mod intelligence;
 pub mod notifications;
 pub mod tools;
@@ -99,6 +100,7 @@ pub async fn claim_next_task_at(
          WHERE (t.status='queued' OR (t.status='running' AND (t.lease_expires_at IS NULL OR t.lease_expires_at < $1))) \
          AND (t.approved_proposal_id IS NOT NULL OR budget_available(t.division_id)) \
          AND d.is_active = true \
+         AND NOT EXISTS (SELECT 1 FROM content_steps cs WHERE cs.task_id=t.id AND cs.run_after > $1) \
          ORDER BY t.created_at, t.id \
          FOR UPDATE OF t SKIP LOCKED LIMIT 1",
     )
@@ -240,14 +242,27 @@ pub async fn execute_claimed_task(
     let heartbeat =
         HeartbeatGuard::spawn(pool.clone(), task.id, claim_token, cfg, lease_lost.clone());
 
-    let outcome = if let Some(proposal_id) = task.approved_proposal_id {
-        execute_approved_proposal(pool, task, claim_token, proposal_id, &lease_lost).await
-    } else {
-        execute_planning_phase(pool, task, claim_token, &lease_lost).await
+    let outcome = match content_factory::lookup(pool, task.id).await {
+        Ok(Some(step)) => content_factory::run(pool, task, claim_token, &lease_lost, step).await,
+        Ok(None) => {
+            if let Some(proposal_id) = task.approved_proposal_id {
+                execute_approved_proposal(pool, task, claim_token, proposal_id, &lease_lost).await
+            } else {
+                execute_planning_phase(pool, task, claim_token, &lease_lost).await
+            }
+        }
+        Err(error) => Err(error.into()),
     };
 
     heartbeat.stop().await;
     outcome
+}
+
+pub async fn is_content_task(pool: &PgPool, task_id: Uuid) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM content_steps WHERE task_id=$1)")
+        .bind(task_id)
+        .fetch_one(pool)
+        .await
 }
 
 async fn ensure_claim_active_tx(

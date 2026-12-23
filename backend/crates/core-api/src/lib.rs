@@ -19,6 +19,8 @@ use tower_http::cors::CorsLayer;
 use uuid::Uuid;
 
 pub mod auth;
+mod content_factory;
+mod content_oauth;
 pub mod intelligence;
 pub mod operations;
 pub mod settings;
@@ -118,6 +120,8 @@ pub async fn migrate_and_prepare(pool: &PgPool) -> anyhow::Result<()> {
 pub fn router(pool: PgPool, origin: HeaderValue) -> Router {
     let state = AppState { pool };
     let api_routes = Router::new()
+        .merge(content_factory::routes())
+        .merge(content_oauth::routes())
         .route("/health", get(health))
         .route("/providers", get(list_providers).post(create_provider))
         .route(
@@ -160,6 +164,10 @@ pub fn router(pool: PgPool, origin: HeaderValue) -> Router {
         ))
         .route("/auth/setup", get(auth::status).post(auth::setup))
         .route("/auth/login", post(auth::login))
+        .route(
+            "/content/accounts/google/callback",
+            get(content_oauth::callback),
+        )
         .with_state(state)
         .layer(
             CorsLayer::new()
@@ -987,6 +995,16 @@ async fn task_action(
                 .await?;
 
             if body.action == "approve" {
+                let content_step: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM content_steps WHERE task_id=$1)",
+                )
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+                if content_step {
+                    tx.commit().await?;
+                    return Ok(Json(updated_task));
+                }
                 if let Some(plan) = task
                     .output_result
                     .as_ref()
