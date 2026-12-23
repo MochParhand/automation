@@ -10,6 +10,17 @@ import type {
 } from '../types/api';
 import { formatUsd } from '../lib/format';
 
+interface ContentFactoryRailSummary {
+  active: boolean;
+  mode: 'demo' | 'live';
+  connectedCount: number;
+  totalIntegrations: number;
+  activeJobsCount: number;
+  pendingLibraryCount: number;
+  onOpenIntegrations: () => void;
+  onOpenStudio: () => void;
+}
+
 interface ContextRailProps {
   division: Division | null;
   divisions: Division[];
@@ -22,6 +33,7 @@ interface ContextRailProps {
   onCloseCompact: () => void;
   onSelectChat: () => void;
   onSelectFinOps: () => void;
+  contentFactory?: ContentFactoryRailSummary;
 }
 
 export function ContextRail({
@@ -36,6 +48,7 @@ export function ContextRail({
   onCloseCompact,
   onSelectChat,
   onSelectFinOps,
+  contentFactory,
 }: ContextRailProps) {
   useEffect(() => {
     if (!compactOpen) return;
@@ -79,6 +92,59 @@ export function ContextRail({
           <X className="h-4 w-4" />
         </button>
       </div>}
+      {contentFactory?.active && (
+        <section className="neu-raised flex flex-col gap-2.5 rounded-lg p-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-[11px] font-semibold uppercase tracking-wider text-neu-muted">
+              AI Content Factory
+            </h2>
+            <span
+              className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase ${
+                contentFactory.mode === 'demo' ? 'badge-warn' : 'badge-ok'
+              }`}
+            >
+              {contentFactory.mode === 'demo' ? 'DEMO' : 'LIVE'}
+            </span>
+          </div>
+          <div className="space-y-1.5 font-mono text-[11px] tabular-nums">
+            <div className="flex items-center justify-between text-neu-secondary">
+              <span>Akun terhubung</span>
+              <span className="font-semibold text-neu-primary">
+                {contentFactory.connectedCount}/{contentFactory.totalIntegrations}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-neu-secondary">
+              <span>Pipeline aktif</span>
+              <span className="font-semibold text-neu-primary">
+                {contentFactory.activeJobsCount}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-neu-secondary">
+              <span>Perlu approval</span>
+              <span className="font-semibold text-neu-amber">
+                {contentFactory.pendingLibraryCount}
+              </span>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2 pt-1">
+            <button
+              type="button"
+              onClick={contentFactory.onOpenIntegrations}
+              className="neu-btn-sm rounded-md py-1.5 text-center text-[11px] font-medium text-neu-primary"
+            >
+              Integrasi
+            </button>
+            <button
+              type="button"
+              onClick={contentFactory.onOpenStudio}
+              className="neu-btn-sm rounded-md py-1.5 text-center text-[11px] font-medium text-neu-accent"
+            >
+              Studio
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* Active Division Agents */}
       <section>
         <div className="mb-2.5 flex items-center justify-between">

@@ -5,8 +5,13 @@ import {
   Activity,
   AlertTriangle,
   Bell,
+  CalendarDays,
+  Clapperboard,
   Command,
+  Film,
+  Gauge,
   Home,
+  Link2,
   Menu,
   Moon,
   PanelRight,
@@ -19,6 +24,7 @@ import { api, errorMessage, getApiBaseUrl, setApiBaseUrl } from './lib/api';
 import { DEFAULT_TOOLS, mockApi } from './lib/mockStore';
 import { formatUsd } from './lib/format';
 import { useDivisionFeed } from './lib/useDivisionFeed';
+import { useContentFactory } from './lib/useContentFactory';
 import type {
   AvailableTool,
   CreateAgentPayload,
@@ -35,7 +41,11 @@ import type {
   UpdateSettingsPayload,
   UsageSummary,
 } from './types/api';
-import { DivisionSidebar, type AppView } from './components/DivisionSidebar';
+import {
+  DivisionSidebar,
+  isContentFactoryView,
+  type AppView,
+} from './components/DivisionSidebar';
 import { GroupChatView } from './components/GroupChatView';
 import { AgentsView } from './components/AgentsView';
 import { ProvidersView } from './components/ProvidersView';
@@ -43,19 +53,28 @@ import { FinOpsView } from './components/FinOpsView';
 import { NotificationsModal } from './components/NotificationsModal';
 import { Account, type User } from './components/Access';
 import { ContextRail } from './components/ContextRail';
+import { IntegrationsView } from './components/content-factory/IntegrationsView';
+import { ContentStudioView } from './components/content-factory/ContentStudioView';
+import { ProductionMonitorView } from './components/content-factory/ProductionMonitorView';
+import { ContentLibraryView } from './components/content-factory/ContentLibraryView';
+import { ContentCalendarView } from './components/content-factory/ContentCalendarView';
 
 export function App({user}: {user: User}) {
   const [demoMode, setDemoMode] = useState(false);
+  const [activeView, setActiveView] = useState<AppView>('chat');
   const apiBaseUrl = getApiBaseUrl();
   const source = JSON.stringify([user.id, apiBaseUrl, demoMode]);
   return <Workspace key={source} user={user} demoMode={demoMode} setDemoMode={setDemoMode}
+    activeView={activeView} setActiveView={setActiveView}
     apiBaseUrlState={apiBaseUrl} source={source} />;
 }
 
-function Workspace({ user, demoMode, setDemoMode, apiBaseUrlState, source }: {
+function Workspace({ user, demoMode, setDemoMode, activeView, setActiveView, apiBaseUrlState, source }: {
   user: User;
   demoMode: boolean;
   setDemoMode: (next: boolean) => void;
+  activeView: AppView;
+  setActiveView: (view: AppView) => void;
   apiBaseUrlState: string;
   source: string;
 }) {
@@ -67,7 +86,6 @@ function Workspace({ user, demoMode, setDemoMode, apiBaseUrlState, source }: {
   });
   const [healthStatus, setHealthStatus] = useState<'online' | 'offline' | 'checking'>('checking');
 
-  const [activeView, setActiveView] = useState<AppView>('chat');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
 
@@ -100,6 +118,9 @@ function Workspace({ user, demoMode, setDemoMode, apiBaseUrlState, source }: {
     },
     [],
   );
+
+  const inContentFactory = isContentFactoryView(activeView);
+  const contentFactory = useContentFactory(inContentFactory, demoMode, source, showToast);
 
   const loadBootstrap = useCallback(async () => {
     const request = ++bootstrapRequest.current;
@@ -345,10 +366,19 @@ function Workspace({ user, demoMode, setDemoMode, apiBaseUrlState, source }: {
 
   const mobileTabs: { id: AppView; label: string; title: string; icon: typeof Terminal }[] = [
     { id: 'chat', label: 'Chat', title: 'Ruang Chat', icon: Terminal },
+    { id: 'cf-integrations', label: 'Factory', title: 'AI Content Factory — Integrasi Akun', icon: Clapperboard },
     { id: 'agents', label: 'Agen', title: 'Agen AI', icon: Command },
     { id: 'providers', label: 'API Key', title: 'Provider & API Key', icon: Sliders },
     { id: 'operations', label: 'Kontrol', title: 'Kontrol divisi', icon: Workflow },
     { id: 'finops', label: 'Biaya', title: 'Pantau Biaya', icon: Activity },
+  ];
+
+  const contentFactoryTabs: { id: AppView; label: string; icon: typeof Link2 }[] = [
+    { id: 'cf-integrations', label: 'Integrasi Akun', icon: Link2 },
+    { id: 'cf-studio', label: 'Content Studio', icon: Clapperboard },
+    { id: 'cf-monitor', label: 'Production Monitor', icon: Gauge },
+    { id: 'cf-library', label: 'Content Library', icon: Film },
+    { id: 'cf-calendar', label: 'Content Calendar', icon: CalendarDays },
   ];
 
   const todayCost = usage?.today_cost_usd ?? 0;
@@ -365,12 +395,45 @@ function Workspace({ user, demoMode, setDemoMode, apiBaseUrlState, source }: {
       title: 'Pilih model yang paling cocok.',
       detail: 'Hubungkan penyedia AI dan kelola kunci API dalam satu tempat.',
     },
-    operations: {title:'Kontrol divisi', detail:'Atur alur agen, batasi biaya, dan tinjau aktivitas.'},
+    operations: { title: 'Kontrol divisi', detail: 'Atur alur agen, batasi biaya, dan tinjau aktivitas.' },
     finops: {
       title: 'Biaya AI tetap terkendali.',
       detail: 'Pantau pemakaian dan anggaran setiap divisi secara jelas.',
     },
+    'cf-integrations': {
+      title: 'Integrasi Akun AI Content Factory.',
+      detail: 'Hubungkan AI provider, media stok, Google Drive, dan akun sosial media secara aman.',
+    },
+    'cf-studio': {
+      title: 'Content Studio.',
+      detail: 'Susun brief, gaya visual, suara, platform tujuan, batas biaya, dan mode approval.',
+    },
+    'cf-monitor': {
+      title: 'Production Monitor.',
+      detail: 'Pantau 10 tahap produksi dari Riset hingga Publishing beserta log aman dan kontrol retry/cancel.',
+    },
+    'cf-library': {
+      title: 'Content Library.',
+      detail: 'Tinjau pratinjau video, naskah, caption, hashtag, tautan Drive, dan lakukan persetujuan.',
+    },
+    'cf-calendar': {
+      title: 'Content Calendar.',
+      detail: 'Kelola jadwal publikasi per akun dan per platform dengan zona waktu default Asia/Jakarta (WIB).',
+    },
   }[activeView];
+
+  const breadcrumbLabel: Record<AppView, string> = {
+    chat: 'Ruang Chat',
+    agents: 'Agen AI',
+    providers: 'Provider',
+    operations: 'Kontrol',
+    finops: 'Biaya',
+    'cf-integrations': 'Content Factory / Integrasi Akun',
+    'cf-studio': 'Content Factory / Content Studio',
+    'cf-monitor': 'Content Factory / Production Monitor',
+    'cf-library': 'Content Factory / Content Library',
+    'cf-calendar': 'Content Factory / Content Calendar',
+  };
 
   const openLanding = () => window.location.assign('/');
 
@@ -420,11 +483,11 @@ function Workspace({ user, demoMode, setDemoMode, apiBaseUrlState, source }: {
               <Home className="h-4 w-4" />
             </button>
             <div className="flex min-w-0 flex-col">
-              <span className="text-[10px] font-bold uppercase tracking-[0.18em] text-neu-accent">
-                Workspace / {activeView === 'chat' ? 'Ruang Chat' : activeView === 'agents' ? 'Agen AI' : activeView === 'providers' ? 'Provider' : activeView === 'operations' ? 'Kontrol' : 'Biaya'}
+              <span className="truncate text-[10px] font-bold uppercase tracking-[0.18em] text-neu-accent">
+                Workspace / {breadcrumbLabel[activeView]}
               </span>
               <span className="truncate text-sm font-bold tracking-tight text-neu-primary sm:text-base">
-                {selectedDivision ? selectedDivision.name : 'Pusat Kendali AI'}
+                {inContentFactory ? 'AI Content Factory' : selectedDivision ? selectedDivision.name : 'Pusat Kendali AI'}
               </span>
             </div>
           </div>
@@ -580,6 +643,32 @@ function Workspace({ user, demoMode, setDemoMode, apiBaseUrlState, source }: {
           </div>
         </section>
 
+        {/* Quick Sub-Navigation Strip for AI Content Factory Pages */}
+        {inContentFactory && (
+          <nav
+            aria-label="Navigasi AI Content Factory"
+            className="flex items-center gap-2 overflow-x-auto border-b neu-divider bg-neu px-4 py-2 sm:px-6"
+          >
+            {contentFactoryTabs.map((tab) => {
+              const Icon = tab.icon;
+              const active = activeView === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveView(tab.id)}
+                  className={`neu-btn-sm inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
+                    active ? 'neu-pressed text-neu-primary' : 'text-neu-secondary hover:text-neu-primary'
+                  }`}
+                >
+                  <Icon className={`h-3.5 w-3.5 ${active ? 'text-neu-accent' : 'text-neu-muted'}`} />
+                  {tab.label}
+                </button>
+              );
+            })}
+          </nav>
+        )}
+
         {/* Active Module Workspace + Right Context Rail (Variant 1 3-Column Command Layout) */}
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <main className="app-main min-h-0 min-w-0 flex-1 overflow-hidden">
@@ -633,6 +722,68 @@ function Workspace({ user, demoMode, setDemoMode, apiBaseUrlState, source }: {
                 onRefresh={() => loadUsage(true)}
               />
             )}
+            {activeView === 'cf-integrations' && (
+              <IntegrationsView
+                readOnly={user.role === 'viewer'}
+                source={contentFactory.snapshot.source}
+                integrations={contentFactory.snapshot.integrations}
+                loading={contentFactory.loading}
+                onRefresh={() => void contentFactory.refresh()}
+                onStartOAuth={contentFactory.startOAuth}
+                onConnectApiKey={contentFactory.connectApiKey}
+                onTestConnection={contentFactory.testConnection}
+                onDisconnect={contentFactory.disconnect}
+                onSwitchToDemo={() => setDemoMode(true)}
+                onSwitchToLive={() => setDemoMode(false)}
+              />
+            )}
+            {activeView === 'cf-studio' && (
+              <ContentStudioView
+                readOnly={user.role === 'viewer'}
+                source={contentFactory.snapshot.source}
+                integrations={contentFactory.snapshot.integrations}
+                onCreateProject={contentFactory.createProject}
+                onOpenIntegrations={() => setActiveView('cf-integrations')}
+                onOpenMonitor={() => setActiveView('cf-monitor')}
+                onSwitchToDemo={() => setDemoMode(true)}
+                onSwitchToLive={() => setDemoMode(false)}
+              />
+            )}
+            {activeView === 'cf-monitor' && (
+              <ProductionMonitorView
+                readOnly={user.role === 'viewer'}
+                source={contentFactory.snapshot.source}
+                jobs={contentFactory.snapshot.jobs}
+                onControlStage={contentFactory.controlStage}
+                onOpenStudio={() => setActiveView('cf-studio')}
+                onSwitchToDemo={() => setDemoMode(true)}
+                onSwitchToLive={() => setDemoMode(false)}
+              />
+            )}
+            {activeView === 'cf-library' && (
+              <ContentLibraryView
+                readOnly={user.role === 'viewer'}
+                source={contentFactory.snapshot.source}
+                items={contentFactory.snapshot.library}
+                onUpdateItem={contentFactory.updateLibraryItem}
+                onDecideItem={contentFactory.decideLibraryItem}
+                onOpenStudio={() => setActiveView('cf-studio')}
+                onSwitchToDemo={() => setDemoMode(true)}
+                onSwitchToLive={() => setDemoMode(false)}
+              />
+            )}
+            {activeView === 'cf-calendar' && (
+              <ContentCalendarView
+                readOnly={user.role === 'viewer'}
+                source={contentFactory.snapshot.source}
+                items={contentFactory.snapshot.calendar}
+                library={contentFactory.snapshot.library}
+                integrations={contentFactory.snapshot.integrations}
+                onCreateSchedule={contentFactory.createSchedule}
+                onSwitchToDemo={() => setDemoMode(true)}
+                onSwitchToLive={() => setDemoMode(false)}
+              />
+            )}
           </main>
 
           <ContextRail
@@ -647,29 +798,45 @@ function Workspace({ user, demoMode, setDemoMode, apiBaseUrlState, source }: {
             onCloseCompact={() => setContextOpen(false)}
             onSelectChat={() => { setActiveView('chat'); setContextOpen(false); }}
             onSelectFinOps={() => { setActiveView('finops'); setContextOpen(false); }}
+            contentFactory={{
+              active: inContentFactory,
+              mode: contentFactory.snapshot.source.mode,
+              connectedCount: contentFactory.snapshot.integrations.filter((i) => i.status === 'connected').length,
+              totalIntegrations: contentFactory.snapshot.integrations.length,
+              activeJobsCount: contentFactory.snapshot.jobs.length,
+              pendingLibraryCount: contentFactory.snapshot.library.filter((i) => i.approval_status === 'waiting_approval').length,
+              onOpenIntegrations: () => { setActiveView('cf-integrations'); setContextOpen(false); },
+              onOpenStudio: () => { setActiveView('cf-studio'); setContextOpen(false); },
+            }}
           />
         </div>
 
         {/* Mobile Tactile Bottom Navigation */}
-        <nav style={{gridTemplateColumns:admin?"repeat(5,minmax(0,1fr))":"1fr 1fr"}} className="app-mobile-nav grid gap-2 border-t neu-divider bg-neu px-3 py-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))] md:hidden">
-          {mobileTabs.filter(t=>admin || t.id==="chat" || t.id==="finops").map((tab) => {
-            const Icon = tab.icon;
-            const active = activeView === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                title={tab.title}
-                onClick={() => setActiveView(tab.id)}
-                className={`neu-btn-sm flex flex-col items-center gap-1 rounded-xl py-2 text-[10px] font-mono font-medium ${
-                  active ? 'neu-pressed text-neu-accent' : 'text-neu-secondary'
-                }`}
-              >
-                <Icon className="h-4 w-4" />
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
+        <nav
+          style={{ gridTemplateColumns: admin ? 'repeat(6,minmax(0,1fr))' : 'repeat(3,minmax(0,1fr))' }}
+          className="app-mobile-nav grid gap-1.5 border-t neu-divider bg-neu px-2.5 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:hidden"
+        >
+          {mobileTabs
+            .filter((t) => admin || t.id === 'chat' || t.id === 'finops' || t.id === 'cf-integrations')
+            .map((tab) => {
+              const Icon = tab.icon;
+              const active =
+                tab.id === 'cf-integrations' ? inContentFactory : activeView === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  title={tab.title}
+                  onClick={() => setActiveView(tab.id)}
+                  className={`neu-btn-sm flex flex-col items-center gap-1 rounded-xl py-2 text-[10px] font-mono font-medium ${
+                    active ? 'neu-pressed text-neu-accent' : 'text-neu-secondary'
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                  <span className="truncate">{tab.label}</span>
+                </button>
+              );
+            })}
         </nav>
       </div>
 

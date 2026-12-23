@@ -1,18 +1,37 @@
-import { Workflow } from 'lucide-react';
-import { useState } from 'react';
 import {
   Activity,
+  CalendarDays,
+  Clapperboard,
   Command,
+  Film,
+  Gauge,
   Hash,
+  Link2,
   Plus,
   Sliders,
   Terminal,
+  Workflow,
   X,
 } from 'lucide-react';
+import { useState } from 'react';
 import type { CreateDivisionPayload, Division } from '../types/api';
 import { formatUsd } from '../lib/format';
 
-export type AppView = 'chat' | 'agents' | 'providers' | 'finops' | 'operations';
+export type AppView =
+  | 'chat'
+  | 'agents'
+  | 'providers'
+  | 'finops'
+  | 'operations'
+  | 'cf-integrations'
+  | 'cf-studio'
+  | 'cf-monitor'
+  | 'cf-library'
+  | 'cf-calendar';
+
+export function isContentFactoryView(view: AppView): boolean {
+  return view.startsWith('cf-');
+}
 
 interface DivisionSidebarProps {
   admin: boolean;
@@ -298,6 +317,50 @@ export function DivisionSidebar({ admin,
               );
             })
           )}
+        </div>
+
+        {/* AI Content Factory Navigation (Prioritizes Integrasi Akun first) */}
+        <div className="mt-7">
+          <div className="mb-3 px-1 font-mono text-[10px] font-semibold uppercase tracking-widest text-neu-secondary">
+            AI CONTENT FACTORY
+          </div>
+          <div className="space-y-2">
+            {(
+              [
+                { id: 'cf-integrations', label: 'Integrasi Akun', icon: Link2 },
+                { id: 'cf-studio', label: 'Content Studio', icon: Clapperboard },
+                { id: 'cf-monitor', label: 'Production Monitor', icon: Gauge },
+                { id: 'cf-library', label: 'Content Library', icon: Film },
+                { id: 'cf-calendar', label: 'Content Calendar', icon: CalendarDays },
+              ] as { id: AppView; label: string; icon: typeof Terminal }[]
+            ).map((item) => {
+              const Icon = item.icon;
+              const active = activeView === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    onSelectView(item.id);
+                    onCloseMobile();
+                  }}
+                  className={`neu-btn-sm flex w-full items-center justify-between rounded-2xl px-3.5 py-2.5 text-sm font-medium ${
+                    active
+                      ? 'neu-pressed text-neu-primary'
+                      : 'text-neu-secondary hover:text-neu-primary'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Icon className={`h-4 w-4 ${active ? 'text-neu-accent' : 'text-neu-muted'}`} />
+                    {item.label}
+                  </span>
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${active ? 'led-cyan' : 'led-off'}`}
+                  />
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {/* Navigation Modules */}
